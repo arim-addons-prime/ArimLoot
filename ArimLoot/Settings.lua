@@ -92,6 +92,8 @@ local function refresh()
     placeLogo(t)
     drawMe(t)
     local shownTabs, y, quiet = 0, tabTop, false
+    local lit = current
+    if pages[current].hidden and pages[current].hidden() and pages[current].via then lit = pages[current].via() or current end
     for _, i in ipairs(order()) do
         local tab, page = tabs[i], pages[i]
         local hidden = page.hidden and page.hidden() and true or false
@@ -102,7 +104,7 @@ local function refresh()
                 place(navLine, s, PAD, y + 5)
                 y = y + 12
             end
-            tab:SetPrimary(i == current)
+            tab:SetPrimary(i == lit)
             place(tab, s, PAD, y)
             y = y + (page.quiet and 19 or 28)
             shownTabs = shownTabs + 1
@@ -133,11 +135,13 @@ end)
 -- vertical flow inside a page
 -- hidden: a function that says the page is not for this player now (its tab is not shown)
 -- opt.rank: where the tab stands among the others; opt.quiet: a plain link at the bottom
+-- opt.via: for a page whose tab is hidden, the index of the tab it can still be opened from
+-- (by a button there); that tab stays lit while it is open. nil = the page is not for this player.
 local function newPage(caption, width, hidden, opt)
     opt = opt or {}
     local index = #pages + 1
     local p = CreateFrame("Frame", nil, s)
-    p.hidden = hidden
+    p.hidden, p.via = hidden, opt.via
     p.rank, p.quiet = opt.rank or index * 10, opt.quiet
     p.w = width or W
     p.cw = p.w - CX - PAD - 2
@@ -529,26 +533,33 @@ ui.tip(jSync, "Запросить журнал у гильдии", "")
 journal:Row(jSync, 26, CW - 20)
 local jWho = ui.segments(journal, {
     {"all", "Все", 44, "Записи всей гильдии"},
-    {"me", "Я", 34, "Только мои", "Что получил я и что начислили или сняли у меня, включая моих альтов."}},
+    {"me", "Я", 32, "Только мои", "Что получил я и что начислили или сняли у меня, включая моих альтов."}},
     function(v) jFilter.who = v; jReset() end)
 local jKind = ui.segments(journal, {
     {"*", "Всё", 44, "Вещи и изменения EP"},
-    {"items", "Вещи", 56, "Только выданные вещи"},
-    {"plus", "+ EP", 58, "Только начисления EP"},
-    {"minus", "- EP", 56, "Только списания EP", "Штрафы, списания и вещи, купленные за EP."}},
+    {"items", "Вещи", 54, "Только выданные вещи"},
+    {"plus", "+ EP", 56, "Только начисления EP"},
+    {"minus", "- EP", 54, "Только списания EP", "Штрафы, списания и вещи, купленные за EP."}},
     function(v) jFilter.kind = v; jReset() end)
-place(jWho, journal, 0, journal.y); place(jKind, journal, 86, journal.y)
+-- a short upright stroke between the two groups: whose records | what kind of records
+local jSplit = ui.solid(journal, "ARTWORK")
+jSplit:SetWidth(1); jSplit:SetHeight(14)
+place(jWho, journal, 0, journal.y); place(jSplit, journal, 85, journal.y + 3); place(jKind, journal, CW - 214, journal.y)
 journal:Gap(25)
+-- the period, and next to it which guild's records
 local half = math.floor((CW - 5) / 2)
 local jDays = ui.dropdown(journal, half, {{7, "Последние 7 дней"}, {45, "Последние 45 дней"}, {365, "За год"}}, function(v) jFilter.days = v; jReset() end)
-local jSlot = ui.dropdown(journal, CW - half - 5, A.journalSlots, function(v) jFilter.slot = v; jReset() end)
-place(jDays, journal, 0, journal.y); place(jSlot, journal, half + 5, journal.y)
-journal:Gap(25)
 local mineCheck = ui.check(journal, "Только моя гильдия", function(v) ArimLootDB.logAll = not v; jReset() end)
-journal:Row(mineCheck, 0)
+ui.tip(mineCheck, "Только моя гильдия", "Без галочки видны и выдачи, записанные, пока вы были в другой гильдии или вне гильдии.")
+mineCheck:SetWidth(CW - half - 9)
+place(jDays, journal, 0, journal.y); place(mineCheck, journal, half + 9, journal.y + 2)
+journal:Gap(25)
+-- the kind of item (only where items alone are listed) and how many records there are
+local jSlot = ui.dropdown(journal, half, A.journalSlots, function(v) jFilter.slot = v; jReset() end)
+journal:Row(jSlot, 0)
 local jCount = ui.line(journal, "small", 130)
 jCount:SetJustifyH("RIGHT")
-journal:Row(jCount, 22, CW - 130)
+journal:Row(jCount, 25, CW - 130)
 local jEmpty = ui.text(journal, "small")
 jEmpty:SetWidth(CW); jEmpty:SetJustifyH("LEFT")
 place(jEmpty, journal, 2, journal.y + 4)
@@ -660,7 +671,8 @@ refreshers[#refreshers+1] = function(t)
     local ep = withEP()
     -- without the EP module there are only items: nothing to choose between
     if not ep and jFilter.kind ~= "items" then jFilter.kind = "*" end
-    show(jKind, ep)
+    show(jKind, ep); show(jSplit, ep)
+    ui.tint(jSplit, t.c.dim, .6)
     jWho:Set(jFilter.who); jKind:Set(jFilter.kind)
     mineCheck:Set(ArimLootDB.logAll ~= true)
     jDays:Set(jFilter.days); jSlot:Set(jFilter.slot)
@@ -1054,7 +1066,9 @@ end
 -- raid has the page «EP» in this place.) An alt is not a row of its own - its EP are the main's -
 -- but a search for the alt's name finds the main. The search also finds those with no EP yet.
 do
-local guild = newPage("EP гильдии", nil, function() return A.role() == "leader" end, {rank = 20})
+-- whoever runs the raid has no tab for it, but opens it with a button on the page «EP»
+local guild = newPage("EP гильдии", nil, function() return A.role() == "leader" end,
+    {rank = 20, via = function() return A.pointsPage end})
 A.guildPage = #pages
 guild.fits = true
 local GROWS, GH = 12, 21
@@ -1483,7 +1497,7 @@ topic("Выдача и списание", "В окне лота выберите
 if A.edition == "epgp" then
     topic("EPGP", "Если аддон EPGP включён, списание идёт через него и видно в его журнале. Альт с ником мейна в заметке тратит EP мейна.", 3)
 else
-    topic("Штрафы и награды", "Команда /arim ep открывает список рейда: мёртвые сверху, с причиной смерти, у каждого кнопки штрафа и награды. Там же EP всему рейду, таймер и отмена. Суммы, таймер и списание со всей гильдии настраиваются на вкладке «EP». Всё с причиной попадает в «Журнал», а игрок видит всплывающее окно. Альт с ником мейна в заметке тратит и получает EP мейна.", 8)
+    topic("Штрафы и награды", "Команда /arim ep открывает список рейда: мёртвые сверху, с причиной смерти, у каждого кнопки штрафа и награды. Там же EP всему рейду, таймер и отмена. Суммы, таймер и списание со всей гильдии настраиваются на вкладке «EP», там же кнопка «EP гильдии» - балансы всех по убыванию. Всё с причиной попадает в «Журнал», а игрок видит всплывающее окно. Альт с ником мейна в заметке тратит и получает EP мейна.", 9)
 end
 topic("Кому верит журнал", "Чтобы записи журналов принимались только от ваших ведущих, добавьте в информацию гильдии строку вида «ArimLoot: Ник, Ник». Пример - во вкладке «Сервис».", 4)
 topic("Если что-то пошло не так", "Команда /arim report собирает отчёт с ошибками и последними шагами. Его можно попросить у любого игрока гильдии.", 3)
@@ -1508,8 +1522,12 @@ A.settingsTabs = function() if s:IsShown() then A.showSettings(current) end end
 ---------------------------------------------------------------- open / close
 function A.showSettings(page)
     current = pages[page] and page or current
-    -- a page that is not for this player: the first one that is
-    if pages[current].hidden and pages[current].hidden() then
+    -- a page that is not for this player: the first one that is (a page opened from another
+    -- tab stays, as long as that tab is there)
+    local p = pages[current]
+    local via = p.hidden and p.hidden() and p.via and p.via()
+    if via and pages[via].hidden and pages[via].hidden() then via = nil end
+    if p.hidden and p.hidden() and not via then
         for _, i in ipairs(order()) do
             local p = pages[i]
             if not (p.hidden and p.hidden()) then current = i; break end
