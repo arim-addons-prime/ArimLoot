@@ -1,0 +1,23 @@
+## Interface: 30300
+## Title: Arim Loot
+## Notes: Рейдовые роллы, личные ставки EP, выдача добычи и список желаний.
+## Author: Arim
+## Version: 3.2.1
+## X-Edition: own
+## SavedVariables: ArimLootDB
+## OptionalDeps: RaidRoll
+Log.lua
+ArimMinimap.lua
+Common.lua
+Session.lua
+Award.lua
+Journal.lua
+Points.lua
+Compat.lua
+Styles.lua
+UI.lua
+Wish.lua
+PointsUI.lua
+Settings.lua
+Demo.lua
+Events.lua
