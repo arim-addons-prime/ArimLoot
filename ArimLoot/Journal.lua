@@ -174,7 +174,8 @@ local function pack(e)
     end
     return head .. name .. tail
 end
-local autos = {A=true, N=true, F=true, U=true}
+-- R came with 3.2.3; a client that does not know a code reads it as U, as before
+local autos = {A=true, N=true, F=true, U=true, R=true}
 local function unpackEntry(v)
     local t, price, item = tonumber(v[3]), tonumber(v[6]), tonumber(v[10])
     if not (v[2] and t and v[4] and v[5] and price and item and v[11] and v[12]) then return end
@@ -192,7 +193,8 @@ local function unpackEntry(v)
     return e
 end
 
--- code: A charged automatically, N not charged, F given for free, U charge sent but not confirmed
+-- code: A charged automatically, N not charged, F given for free, U charge sent but not confirmed,
+--       R the item left the loot but who took it was not confirmed: no charge was asked for
 function A.journalAdd(p, code, ep)
     local name = p.link:match("%[(.-)%]")
     local item = tonumber(p.link:match("|Hitem:(%d+)"))

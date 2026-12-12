@@ -29,7 +29,7 @@ A.anchorFrame(f, 300, 240)
 A.dragHandle(f, f)
 
 local draw
-local list, offset, armed = {}, 0, nil
+local list, offset, armed, shownOrder = {}, 0, nil, nil
 local title = ui.line(f, "title", 220)
 place(title, f, PAD, 7); title:SetText("EP рейда")
 local close = ui.iconButton(f, "close", 16, function() f:Hide() end)
@@ -50,10 +50,12 @@ end
 local takeLabel = ui.line(f, "small", 46)
 place(takeLabel, f, PAD, 42); takeLabel:SetText("Штраф")
 local takeEdit = ui.edit(f, 70, 7, function(v) if whole(v) then A.pointsSetOpt("take", v); draw(); return v end end)
+takeEdit.range = "целое число от 1"
 place(takeEdit, f, PAD + 46, 38)
 local giveLabel = ui.line(f, "small", 54)
 place(giveLabel, f, PAD + 132, 42); giveLabel:SetText("Награда")
 local giveEdit = ui.edit(f, 70, 7, function(v) if whole(v) then A.pointsSetOpt("give", v); draw(); return v end end)
+giveEdit.range = "целое число от 1"
 place(giveEdit, f, PAD + 186, 38)
 local reasonEdit = ui.input(f, INNER, "Причина штрафа или награды (необязательно)", 40)
 place(reasonEdit, f, PAD, 62)
@@ -62,18 +64,36 @@ local function act(op)
     local ok, err = A.pointsChange(op)
     if not ok then A.print(err) end
 end
--- a change for the whole raid asks for a second click
-local function isArmed(b) return armed and armed.b == b and GetTime() < armed.till end
-local function twice(b, fn)
-    if isArmed(b) then armed = nil; fn() else armed = {b = b, till = GetTime() + 4} end
+-- A change for the whole raid asks for a second click. The first click remembers what was asked:
+-- the sum, the reason and who is in the raid. The second one does exactly that, and only if all
+-- three are still the same; after an edit of the sum or of the reason, after someone joined or
+-- left, or after a field refused what was typed, it is a first click again and writes nothing.
+local function rosterKey(rows)
+    local names = {}
+    for i, r in ipairs(rows) do names[i] = r.name end
+    table.sort(names)
+    return table.concat(names, ",")
+end
+local function isArmed(b)
+    return armed and armed.b == b and GetTime() < armed.till and armed.refusals == ui.refusals
+end
+local function twice(b, op)
+    local key = rosterKey(A.pointsRoster())
+    local a = isArmed(b) and armed
+    if a and a.key == key and a.op.amount == op.amount and a.op.reason == op.reason then
+        armed = nil
+        act(a.op)
+    else
+        armed = {b = b, till = GetTime() + 4, op = op, key = key, refusals = ui.refusals}
+    end
     draw()
 end
 local BW = math.floor((INNER - 12) / 4)
 local raidGive = ui.button(f, "", function(self)
-    twice(self, function() act({scope = "R", amount = A.pointsOpt("give"), reason = reasonText()}) end)
+    twice(self, {scope = "R", amount = A.pointsOpt("give"), reason = reasonText()})
 end)
 local raidTake = ui.button(f, "", function(self)
-    twice(self, function() act({scope = "R", amount = -A.pointsOpt("take"), reason = reasonText()}) end)
+    twice(self, {scope = "R", amount = -A.pointsOpt("take"), reason = reasonText()})
 end)
 local undo = ui.button(f, "Отменить", function()
     local ok, err = A.pointsUndo()
@@ -121,6 +141,32 @@ local function rowTip(self)
     end
     GameTooltip:Show()
 end
+-- A row is reused for whoever stands at its place, and the list is put in order again when
+-- someone dies. A press and its release are two moments: the fine goes to the player the button
+-- showed when it was pressed, and if another one stands there by the release, to nobody.
+local function pressed(self)
+    local row = self:GetParent().row
+    self.pressedFor = row and row.name
+end
+local function samePlayer(self)
+    local row, was = self:GetParent().row, self.pressedFor
+    self.pressedFor = nil
+    if row and was and was ~= row.name then
+        A.print("Список сдвинулся под курсором: кнопка была нажата у " .. was .. ", а отпущена у " .. row.name .. ". EP не тронуты, нажмите ещё раз.")
+        return nil
+    end
+    return row
+end
+-- whom and how much exactly: the caption of a narrow button shortens the sum
+local function buttonTip(self)
+    local row = self:GetParent().row
+    if not row or not self.on then return end
+    local amount = A.pointsOpt(self.minus and "take" or "give")
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText((self.minus and "Штраф: " or "Награда: ") .. row.name)
+    GameTooltip:AddLine((self.minus and "-" or "+") .. A.money(amount) .. " EP" .. (row.main and (", с баланса мейна " .. row.main) or ""), 1, 1, 1, true)
+    GameTooltip:Show()
+end
 local rows = {}
 for i = 1, ROWS do
     local r = CreateFrame("Button", nil, f)
@@ -140,13 +186,19 @@ for i = 1, ROWS do
     r.ep:SetJustifyH("RIGHT")
     r.ep:SetPoint("RIGHT", r, "RIGHT", -130, 0)
     r.take = ui.button(r, "", function(self)
-        local row = self:GetParent().row
+        local row = samePlayer(self)
         if row then act({scope = "P", who = row.name, amount = -A.pointsOpt("take"), reason = reasonText()}) end
     end)
     r.give = ui.button(r, "", function(self)
-        local row = self:GetParent().row
+        local row = samePlayer(self)
         if row then act({scope = "P", who = row.name, amount = A.pointsOpt("give"), reason = reasonText()}) end
     end)
+    r.take.minus = true
+    for _, b in ipairs({r.take, r.give}) do
+        b:HookScript("OnMouseDown", pressed)
+        b:HookScript("OnEnter", buttonTip)
+        b:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    end
     r.take:SetWidth(61); r.take:SetHeight(RH - 3); r.take:SetPoint("RIGHT", r, "RIGHT", -64, 0)
     r.give:SetWidth(61); r.give:SetHeight(RH - 3); r.give:SetPoint("RIGHT", r, "RIGHT", -1, 0)
     r:EnableMouseWheel(true); r:SetScript("OnMouseWheel", scroll)
@@ -187,8 +239,24 @@ draw = function()
     if not f:IsShown() or not A.theme then return end
     local t = A.theme
     local canEdit, canView = A.pointsCanEdit(), A.pointsCanView()
-    if armed and GetTime() >= armed.till then armed = nil end
     list = A.pointsRoster()
+    if armed and (GetTime() >= armed.till or armed.refusals ~= ui.refusals or armed.key ~= rosterKey(list)) then armed = nil end
+    -- under the cursor the rows keep their places: a death marks its row at once, but the row
+    -- moves up only when the cursor has left the window (newcomers go to the end meanwhile)
+    if shownOrder and f.IsMouseOver and f:IsMouseOver() then
+        local byName, kept = {}, {}
+        for _, row in ipairs(list) do byName[row.name] = row end
+        for _, name in ipairs(shownOrder) do
+            local row = byName[name]
+            if row then kept[#kept + 1] = row; byName[name] = nil end
+        end
+        for _, row in ipairs(list) do
+            if byName[row.name] then kept[#kept + 1] = row end
+        end
+        list = kept
+    end
+    shownOrder = {}
+    for i, row in ipairs(list) do shownOrder[i] = row.name end
     offset = math.max(0, math.min(offset, #list - ROWS))
     arrange(canEdit and "edit" or (canView and "view" or "names"), #list)
     local give, take = A.pointsOpt("give"), A.pointsOpt("take")
@@ -202,8 +270,9 @@ draw = function()
         if not takeEdit.focus then takeEdit:Set(take) end
         if not giveEdit.focus then giveEdit:Set(give) end
         local inGroup = #list > 0
-        raidGive:SetLabel(isArmed(raidGive) and "Точно всем?" or ("Рейду +" .. short(give)))
-        raidTake:SetLabel(isArmed(raidTake) and "Точно всем?" or ("Рейду -" .. short(take)))
+        -- the question names the sum the second click will write
+        raidGive:SetLabel(isArmed(raidGive) and ("Всем +" .. short(armed.op.amount) .. "?") or ("Рейду +" .. short(give)))
+        raidTake:SetLabel(isArmed(raidTake) and ("Всем -" .. short(-armed.op.amount) .. "?") or ("Рейду -" .. short(take)))
         raidGive:SetOn(inGroup); raidTake:SetOn(inGroup)
         raidGive:SetPrimary(isArmed(raidGive)); raidTake:SetPrimary(isArmed(raidTake))
         ui.tip(raidGive, "Начислить всему рейду по " .. A.money(give) .. " EP", "Каждому игроку рейда из вашей гильдии, один раз на мейна. Нужен второй щелчок.")
@@ -278,7 +347,7 @@ f:SetScript("OnUpdate", function(_, elapsed)
     draw()
 end)
 f:SetScript("OnHide", function()
-    armed = nil
+    armed, shownOrder = nil, nil
     A.pointsWindowShown = nil
     A.pointsWatch()
 end)
@@ -528,6 +597,7 @@ function A.pointsPages(api)
     place(takeLabel2, p, 0, p.y + 3); place(giveLabel2, p, half + 4, p.y + 3)
     local takeEdit2 = ui.edit(p, 84, 7, function(v) if whole(v) then A.pointsSetOpt("take", v); return v end end)
     local giveEdit2 = ui.edit(p, 84, 7, function(v) if whole(v) then A.pointsSetOpt("give", v); return v end end)
+    takeEdit2.range, giveEdit2.range = "целое число от 1", "целое число от 1"
     place(takeEdit2, p, half - 84 - 4, p.y); place(giveEdit2, p, CW - 84, p.y)
     p:Gap(26)
     p:Note("Суммы на кнопках в окне EP рейда.")
@@ -541,6 +611,7 @@ function A.pointsPages(api)
     place(amountLabel, p, 0, p.y + 3); place(everyLabel, p, 118, p.y + 3)
     local timerAmount = ui.edit(p, 68, 7, function(v) if whole(v) then A.pointsSetOpt("timerAmount", v); return v end end)
     local timerMinutes = ui.edit(p, 40, 3, function(v) if whole(v) and v <= 240 then A.pointsSetOpt("timerMinutes", v); return v end end)
+    timerAmount.range, timerMinutes.range = "целое число от 1", "целое число от 1 до 240"
     place(timerAmount, p, 44, p.y); place(timerMinutes, p, 196, p.y)
     local timerBtn2 = ui.button(p, "Старт", function()
         if A.pointsTimer() then A.pointsTimerStop() else
@@ -556,23 +627,33 @@ function A.pointsPages(api)
     p:Rule()
     p:Row(p:Label("Списать со всей гильдии"), 20)
     local guildAmount, guildUnit = 10, "pct"
-    local guildEdit = ui.edit(p, 68, 7, function(v) if whole(v) then guildAmount = v; return v end end)
-    local unitPick = ui.dropdown(p, 62, {{"pct", "%"}, {"ep", "EP"}}, function(v) guildUnit = v; refresh() end)
+    local guildArmed            -- the first click: {till, amount, unit, reason, refusals}
+    local function guildLive()
+        return guildArmed and GetTime() < guildArmed.till and guildArmed.refusals == ui.refusals
+    end
+    local guildEdit = ui.edit(p, 68, 7, function(v) if whole(v) then guildAmount = v; guildArmed = nil; return v end end)
+    guildEdit.range = "целое число от 1"
+    local unitPick = ui.dropdown(p, 62, {{"pct", "%"}, {"ep", "EP"}}, function(v) guildUnit = v; guildArmed = nil; refresh() end)
     place(guildEdit, p, 0, p.y); place(unitPick, p, 72, p.y)
-    local guildArmed
+    -- The second click writes what the first one showed on the button, and only while the number,
+    -- the unit and the reason are still those: otherwise it is a first click again.
     local guildBtn = ui.button(p, "Списать", function()
-        if guildUnit == "pct" and guildAmount > 100 then return A.print("Процент не может быть больше 100.") end
-        if guildArmed and GetTime() < guildArmed then
+        if guildUnit == "pct" and guildAmount > 100 then guildArmed = nil; refresh(); return A.print("Процент не может быть больше 100.") end
+        local reason = p.guildReason:GetText() or ""
+        local a = guildLive() and guildArmed
+        if a and a.amount == guildAmount and a.unit == guildUnit and a.reason == reason then
             guildArmed = nil
-            local op = {scope = "G", reason = p.guildReason:GetText() or ""}
-            if guildUnit == "pct" then op.pct = -guildAmount else op.amount = -guildAmount end
+            local op = {scope = "G", reason = a.reason}
+            if a.unit == "pct" then op.pct = -a.amount else op.amount = -a.amount end
             local ok, err = A.pointsChange(op)
             if not ok then A.print(err) end
         else
-            guildArmed = GetTime() + 5
+            guildArmed = {till = GetTime() + 5, amount = guildAmount, unit = guildUnit, reason = reason, refusals = ui.refusals}
         end
         refresh()
     end)
+    -- the question does not wait for the page to be opened again
+    api.leaving[#api.leaving + 1] = function() guildArmed = nil end
     guildBtn:SetWidth(CW - 150); guildBtn:SetHeight(22)
     place(guildBtn, p, 150, p.y - 1)
     p:Gap(26)
@@ -615,12 +696,15 @@ function A.pointsPages(api)
         else
             timerNote:SetText("Каждому игроку рейда из гильдии, один раз на мейна. Работает, пока вы в группе; после /reload продолжает.")
         end
-        if guildArmed and GetTime() >= guildArmed then guildArmed = nil end
-        guildBtn:SetLabel(guildArmed and "Точно? Ещё раз" or "Списать со всех")
+        if not guildLive() then guildArmed = nil end
+        -- the question names what the second click will write
+        guildBtn:SetLabel(guildArmed and ("Точно " .. A.money(guildArmed.amount) .. (guildArmed.unit == "pct" and "%" or " EP") .. "?")
+            or "Списать со всех")
         guildBtn:SetPrimary(guildArmed ~= nil); guildBtn:SetOn(canEdit)
         importBtn:SetOn(on)
-        local source = A.pointsImportSource()
-        importNote:SetText(source and ("Найден журнал EPGP: записей " .. #source .. ". Перенос ничего не меняет в заметках и в самом EPGP; повторный не создаёт дублей.")
+        local source, sourceGuild, others = A.pointsImportSource()
+        importNote:SetText(source and ("Найден журнал EPGP гильдии " .. sourceGuild .. ": записей " .. #source .. ". Перенос ничего не меняет в заметках и в самом EPGP; повторный не создаёт дублей.")
+            or (others and others[1] and ("В EPGP нет журнала вашей гильдии. Найдены журналы других: " .. table.concat(others, ", ", 1, math.min(#others, 3)) .. ". Чужая история не переносится."))
             or "Журнал EPGP читается, только пока аддон EPGP включён. Включите его на один заход, нажмите кнопку, потом EPGP можно выключить.")
     end
 
@@ -631,6 +715,7 @@ function A.pointsPages(api)
         if pSince < 1 then return end
         pSince = 0
         if api.isShown() and api.isCurrent(pIndex) and (A.pointsTimer() or guildArmed) then refresh() end
+        if not api.isShown() then guildArmed = nil end
     end)
 
 end

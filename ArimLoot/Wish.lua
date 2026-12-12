@@ -196,16 +196,23 @@ function A.wantCount(id)
     return n
 end
 -- The lot window asks on every redraw: the answer is kept until something changes.
-local setFor, setStamp, set, others, stamp = nil, -1, {}, 0, 0
+-- A wish runs out half an hour after it was told (WANT_TTL) without any event: the answer is
+-- kept no longer than until the first of its wishes does, so the star and the count go together.
+local setFor, setStamp, set, others, stamp, setUntil = nil, -1, {}, 0, 0, nil
 local function bump() stamp = stamp + 1 end
 A.wantsChanged = bump
 function A.wantSet(id)
-    if setFor ~= id or setStamp ~= stamp then
-        setFor, setStamp, set, others = id, stamp, {}, 0
+    local now = GetTime()
+    if setFor ~= id or setStamp ~= stamp or (setUntil and now >= setUntil) then
+        setFor, setStamp, set, others, setUntil = id, stamp, {}, 0, nil
         local me = A.me()
         for _, n in ipairs(A.wantedBy(id)) do
             set[n] = true
             if n ~= me then others = others + 1 end
+        end
+        for _, at in pairs(id and wants[id] or {}) do
+            local till = at + WANT_TTL
+            if till > now and (not setUntil or till < setUntil) then setUntil = till end
         end
     end
     return set, others

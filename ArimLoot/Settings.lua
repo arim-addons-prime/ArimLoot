@@ -124,6 +124,12 @@ local function refresh()
 end
 A.refreshSettings = function() if s:IsShown() then refresh() end end
 local meSince, ticking = 0, {}             -- ticking: what the pages want done every two seconds
+-- what the pages want done when their page is left or the window is closed: an «are you sure»
+-- that was asked there is not waiting when the page is opened again
+s.leaving = {}
+local function leave()
+    for _, fn in ipairs(s.leaving) do fn() end
+end
 s:SetScript("OnUpdate", function(_, elapsed)
     meSince = meSince + elapsed
     if meSince < 2 then return end
@@ -421,7 +427,7 @@ window:Rule()
 local halfW = math.floor(CW / 2)
 local beatCheck = ui.check(window, "Кнопка «Перебить»", function(v) A.setOpt("beat", v) end)
 local allinCheck = ui.check(window, "Кнопка All in", function(v) A.setOpt("allin", v and "confirm" or "off") end)
-beatCheck:SetWidth(halfW - 4); allinCheck:SetWidth(halfW - 4)
+beatCheck:SetSpan(halfW - 4); allinCheck:SetSpan(halfW - 4)
 place(beatCheck, window, 0, window.y); place(allinCheck, window, halfW + 4, window.y)
 window:Gap(23)
 local foldCheck = ui.check(window, "Открывать новый лот свёрнутым", function(v) A.setOpt("folded", v) end)
@@ -483,7 +489,7 @@ if A.pointsToastDemo then
     toastCheck = ui.check(alerts, "Окно, когда мне начислили или сняли EP", function(v) A.pointsSetOpt("toast", v); refresh() end)
     alerts:Row(toastCheck, 23)
     toastSound = ui.check(alerts, "Со звуком монет", function(v) A.pointsSetOpt("toastSound", v) end)
-    toastSound:SetWidth(150)
+    toastSound:SetSpan(150)
     alerts:Row(toastSound, 0, 22)
     toastTry = ui.button(alerts, "Показать пример", function()
         toastFlip = not toastFlip
@@ -531,6 +537,10 @@ local jSync = ui.iconButton(journal, "sync", 18, function(self)
 end)
 ui.tip(jSync, "Запросить журнал у гильдии", "")
 journal:Row(jSync, 26, CW - 20)
+-- the button comes back by itself when its pause is over, not only when something redraws the page
+ticking[#ticking+1] = function()
+    if jSync.cool and GetTime() > jSync.cool then jSync.cool = nil; jSync:SetOn(true) end
+end
 local jWho = ui.segments(journal, {
     {"all", "Все", 44, "Записи всей гильдии"},
     {"me", "Я", 32, "Только мои", "Что получил я и что начислили или сняли у меня, включая моих альтов."}},
@@ -551,7 +561,7 @@ local half = math.floor((CW - 5) / 2)
 local jDays = ui.dropdown(journal, half, {{7, "Последние 7 дней"}, {45, "Последние 45 дней"}, {365, "За год"}}, function(v) jFilter.days = v; jReset() end)
 local mineCheck = ui.check(journal, "Только моя гильдия", function(v) ArimLootDB.logAll = not v; jReset() end)
 ui.tip(mineCheck, "Только моя гильдия", "Без галочки видны и выдачи, записанные, пока вы были в другой гильдии или вне гильдии.")
-mineCheck:SetWidth(CW - half - 9)
+mineCheck:SetSpan(CW - half - 9)
 place(jDays, journal, 0, journal.y); place(mineCheck, journal, half + 9, journal.y + 2)
 journal:Gap(25)
 -- the kind of item (only where items alone are listed) and how many records there are
@@ -563,7 +573,8 @@ journal:Row(jCount, 25, CW - 130)
 local jEmpty = ui.text(journal, "small")
 jEmpty:SetWidth(CW); jEmpty:SetJustifyH("LEFT")
 place(jEmpty, journal, 2, journal.y + 4)
-local autoText = {A="списано автоматически", N="EP не списано", F="без EP", U="списание не подтверждено"}
+local autoText = {A="списано автоматически", N="EP не списано", F="без EP", U="списание не подтверждено",
+    R="получатель не подтверждён, EP не снимались"}
 local classHex = ui.classHex
 local function whom(e)
     if e.scope == "R" then return "Весь рейд" end
@@ -608,9 +619,10 @@ local function jTip(self)
         row("Когда", date("%d.%m.%Y %H:%M", e.t))
         if e.scope ~= "P" then row("Затронуто игроков", tostring(e.n or 0)) end
         if e.pct or e.scope ~= "P" then row("Всего EP", A.pointsSigned(e.sum or 0)) end
+        if A.pointsAsked(e) then row("Назначено", A.pointsSigned(e.amount) .. " EP: на балансе было меньше") end
         if e.ep then row("Стало у игрока", A.money(e.ep) .. " EP") end
         row("Состояние", e.state == "A" and "записано" or "не подтверждено, сверьте заметки")
-        if e.cut then row("Операция", "оборвана, записана часть") end
+        if e.cut then row("Операция", "записана не всем: часть игроков пропущена") end
         if e.undo then row("Это", "отмена предыдущего изменения") end
         if e.imp then row("Источник", "перенесено из журнала EPGP") end
         if e.names and e.names ~= "" then GameTooltip:AddLine((e.names:gsub(" ", ", ")), .82, .86, .89, true) end
@@ -733,7 +745,8 @@ refreshers[#refreshers+1] = function(t)
             b.item:SetText(e.name); b.item:SetTextColor(r, g, bl)
             b.item:SetWidth(CW - 50 - b.price:GetStringWidth())
             b.meta:SetText(dim .. date("%d.%m %H:%M", e.t) .. "|r  |cff" .. classHex(A.journalClass(e, "whoClass"), t) .. e.who ..
-                "|r  " .. dim .. "от|r |cff" .. classHex(A.journalClass(e, "byClass"), t) .. e.by .. "|r" .. dim .. (e.src == "S" and ", сумка" or ", босс") .. "|r")
+                "|r  " .. dim .. "от|r |cff" .. classHex(A.journalClass(e, "byClass"), t) .. e.by .. "|r" .. dim .. (e.src == "S" and ", сумка" or ", босс")
+                .. (e.auto == "U" and ", списание не подтверждено" or e.auto == "R" and ", получатель не подтверждён" or "") .. "|r")
             b.meta:SetTextColor(A.rgb(t.c.dim))
             ui.tint(b.plate, t.c.row, t.light and .07 or t.a.row)
             ui.tint(b.over, t.light and "3a2a1a" or "ffffff", .08)
@@ -761,7 +774,7 @@ A.pointsLogChanged = A.journalChanged
 ---------------------------------------------------------------- the EP module's pages
 -- PointsUI.lua (the edition with its own EP module) builds the page «EP» here.
 if A.pointsPages then
-    A.pointsPages({newPage = newPage, refreshers = refreshers, refresh = refresh, CW = CW,
+    A.pointsPages({newPage = newPage, refreshers = refreshers, refresh = refresh, CW = CW, leaving = s.leaving,
         isCurrent = function(i) return current == i end, isShown = function() return s:IsShown() end})
 end
 
@@ -890,7 +903,7 @@ local function olabel(text, y)
     return l
 end
 oSound = ui.check(wo, "Свой звук вместо обычного", function(v) A.setWishOpt("sound", v) end)
-oSound:SetWidth(CW); place(oSound, wo, 0, oy); oy = oy + 24
+oSound:SetSpan(CW); place(oSound, wo, 0, oy); oy = oy + 24
 oKitLabel = olabel("Сигнал", oy + 2)
 oKit = ui.longPicker(wo, CW - 120, A.soundOptions, function(key) A.setWishOpt("soundKey", key); A.playSound(key) end, A.playSound)
 place(oKit, wo, 92, oy)
@@ -926,9 +939,9 @@ place(oAnim, wo, CW - 170, oy); oy = oy + 28
 local oRule = ui.divider(wo); oRule:SetWidth(CW)
 place(oRule, wo, 0, oy); oy = oy + 9
 oShare = ui.check(wo, "Показывать рейду, что вещь у меня в списке", function(v) A.setWishOpt("share", v) end)
-oShare:SetWidth(CW); place(oShare, wo, 0, oy); oy = oy + 21
+oShare:SetSpan(CW); place(oShare, wo, 0, oy); oy = oy + 21
 oTip = ui.check(wo, "В подсказке предмета писать, где он падает", function(v) A.setWishOpt("tip", v) end)
-oTip:SetWidth(CW); place(oTip, wo, 0, oy); oy = oy + 27
+oTip:SetSpan(CW); place(oTip, wo, 0, oy); oy = oy + 27
 local oHalf = math.floor((CW - 6) / 2)
 local oDemo = ui.button(wo, "Пример лота", function() if A.demo then A.demo(false, true) end end)
 oDemo:SetWidth(oHalf); oDemo:SetHeight(22)
@@ -1335,14 +1348,27 @@ local wipe = ui.button(service, "Сбросить все настройки", fu
     ArimLootDB.lotMode, ArimLootDB.epLock, ArimLootDB.useEPGP, ArimLootDB.logAll = nil, nil, nil, nil
     ArimLootDB.ArimLootWindow, ArimLootDB.ArimLootPicker, ArimLootDB.ArimLootSettings = nil, nil, nil
     ArimLootDB.wishOpt, ArimLootDB.ArimLootToast = nil, nil
+    -- the windows of the EP module and of the report; the sums, the alerts and the timer of the module
+    ArimLootDB.ArimLootPoints, ArimLootDB.ArimLootEPToast, ArimLootDB.ArimLootReport = nil, nil, nil
+    local timerStopped = A.pointsResetOptions and A.pointsResetOptions()
     A.applyAppearance(); A.resetPosition()
     A.showSettings(current)
-    A.print("Настройки сброшены.")
+    A.print("Настройки сброшены" .. (A.pointsResetOptions and ", суммы и оповещения модуля EP тоже" or "") .. ". Журналы, роль, список желаний и очередь списаний не тронуты."
+        .. (timerStopped and " Таймер EP остановлен." or ""))
 end)
 wipe:SetWidth(CW); wipe:SetHeight(22)
 service:Row(wipe, 24)
-refreshers[#refreshers+1] = function()
-    if wipe.armed and GetTime() > wipe.armed then wipe.armed = nil; wipe:SetLabel("Сбросить все настройки") end
+ui.tip(wipe, "Сбросить все настройки", "Возвращает исходные вид и место окон, правила лота, оповещения, оформление списка желаний"
+    .. (A.edition == "own" and ", суммы и оповещения модуля EP; таймер EP останавливается" or "")
+    .. ". Не трогает журналы, вашу роль, сам список желаний и списания, которые ещё в очереди. Нужен второй щелчок.")
+-- the question goes away when its four seconds are over or the page is left, not at the next redraw
+do
+    local function calm()
+        if wipe.armed and GetTime() > wipe.armed then wipe.armed = nil; wipe:SetLabel("Сбросить все настройки") end
+    end
+    refreshers[#refreshers+1] = calm
+    ticking[#ticking+1] = calm
+    s.leaving[#s.leaving+1] = function() wipe.armed = nil; wipe:SetLabel("Сбросить все настройки") end
 end
 
 ---------------------------------------------------------------- first steps
@@ -1521,6 +1547,7 @@ A.settingsTabs = function() if s:IsShown() then A.showSettings(current) end end
 
 ---------------------------------------------------------------- open / close
 function A.showSettings(page)
+    local was = current
     current = pages[page] and page or current
     -- a page that is not for this player: the first one that is (a page opened from another
     -- tab stays, as long as that tab is there)
@@ -1533,6 +1560,7 @@ function A.showSettings(page)
             if not (p.hidden and p.hidden()) then current = i; break end
         end
     end
+    if was ~= current then leave() end
     for i, p in ipairs(pages) do show(p, i == current) end
     ui.closeDropdowns()
     if A.theme then placeLogo(A.theme) end
@@ -1553,6 +1581,7 @@ end
 s:SetScript("OnHide", function()
     -- a preview lot opened by the settings leaves with them
     ui.closeDropdowns()
+    leave()
     wishClosed()
     if A.s and A.s.localControls and A.s.localControls.preview then A.endRound() end
 end)

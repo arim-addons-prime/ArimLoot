@@ -90,8 +90,9 @@ local GIVE_ERRORS = 4       -- seconds after a give in which a loot error is tak
 local LATE = 8              -- a refused give that still arrives this late is counted after all
 local FORCE = 8             -- seconds in which a second click gives in spite of the «far away» warning
 
+-- /arim last. jid: the hand-out the record is about, when it has a charge in the queue.
 local function record(p, status, pending)
-    ArimLootDB.last = {who=p.who, link=p.link, price=p.price, status=status, at=time(),pending=pending}
+    ArimLootDB.last = {who=p.who, link=p.link, price=p.price, status=status, at=time(),pending=pending,jid=p.jid}
 end
 -- the line for the raid: who gets what, for how much
 local function announce(p, suffix)
@@ -139,6 +140,9 @@ function A.validChoice(c)
     local r = s.rows[c.who]
     if not r or r.mode ~= c.mode or r.amount ~= c.amount or r.amount <= 0 then return end
     if c.paid and c.mode ~= "E" then return end
+    -- who has left the group is not in the list any more (A.rows) and cannot be the choice: a lot
+    -- from the bags does not ask the game whether the winner is there, so nothing else would stop it
+    if not s.localControls and not A.groupUnit(c.who) then return end
     -- the leader of the lot may hand the item to any participant with a result
     return true
 end
@@ -221,8 +225,15 @@ local function nudge()
 end
 local function took(job) return string.format("%.1f с", GetTime() - (job.began or GetTime())) end
 -- /arim last: a hand-out of the next lot that is waiting for the game's answer keeps its own record
+-- A charge that ends in the background changes the record of its own hand-out only: when a
+-- newer hand-out has become «the last one» meanwhile, the record stays about that one (the
+-- charge is told in the chat and stands in the journal).
 local function recordCharge(job, status, pending)
-    if not (A.s and A.s.pending) then record(job, status, pending) end
+    if A.s and A.s.pending then return end
+    local last = ArimLootDB.last
+    if type(last) == "table" and last.jid ~= job.jid
+        and not (last.jid == nil and last.who == job.who and last.link == job.link) then return end
+    record(job, status, pending)
 end
 
 local chargeStep
@@ -349,8 +360,13 @@ chargeStep = function()
             return chargeDone(job, "N", "EP не снято: игрока нет в списке гильдии.", "игрока нет в списке гильдии")
         end
         job.main = main
+        local owner = main or job.who
+        if type(job.owner) == "string" and job.owner ~= owner then
+            return chargeDone(job, "N", "EP не снято: когда вещь выдавали, EP игрока были на балансе "..job.owner
+                ..", а теперь его заметка ведёт к "..owner..". Сверьте заметки и спишите вручную.", "владелец EP сменился")
+        end
         if not ep then
-            return chargeDone(job, "N", "EP не снято: в офицерской заметке игрока нет EP (заметка: «"..tostring(note).."»).", "в офицерской заметке нет EP")
+            return chargeDone(job, "N", "EP не снято: в офицерской заметке игрока нет EP ("..A.noteShape(note)..").", "в офицерской заметке нет EP")
         end
         if ep < job.price then
             return chargeDone(job, "N", "EP не снято: на балансе игрока только "..A.money(ep).." EP.", "на балансе только "..A.money(ep).." EP")
@@ -363,7 +379,9 @@ chargeStep = function()
         local ok
         if A.epgpCharge and A.epgpCharge(job, ep, main, note) then ok, job.via = true, "EPGP" end
         if not job.via then ok = pcall(GuildRosterSetOfficerNote, i, job.target) end
-        A.trace("  заметка "..(main and (main.." (мейн игрока "..job.who..")") or job.who)..": «"..tostring(note).."» -> «"..job.target.."»"..(job.via and " через EPGP" or "")
+        -- the trace ends up in the report that is copied to whoever maintains the addon: the
+        -- balances and the shape of the note go there, never its words
+        A.trace("  заметка "..(main and (main.." (мейн игрока "..job.who..")") or job.who)..": EP "..ep.." -> "..(ep-job.price)..", "..A.noteShape(note)..(job.via and ", через EPGP" or "")
             ..", баланс прочитан через "..took(job))
         if not ok then
             return chargeDone(job, "N", "EP не снято: клиент отклонил изменение заметки.", "клиент отклонил изменение заметки")
@@ -582,11 +600,18 @@ local function settle(s,p)
     local job = {who=p.who, price=p.price, link=p.link, bag=p.bag, roll=p.roll, at=time(), phase="READ",
         fresh=math.max(p.asked or now, now - STALE), since=now, began=now,
         by=A.me(), realm=GetRealmName and GetRealmName() or nil}
+    -- whose balance the price comes from (the main of an alt), as the roster says at this moment:
+    -- the charge may wait for the guild, and it must not follow a note that is rewritten meanwhile
+    do
+        local _, index, _, _, _, main = A.guildEntry(p.who)
+        if index then job.owner = main or p.who end
+    end
     -- the journal line gets its name now: a charge replayed from an old file cannot make a second line
     ArimLootDB.serial = (ArimLootDB.serial or 0) + 1
     job.jid = A.me().."-"..time().."-"..ArimLootDB.serial
     local list = charges()
     list[#list+1] = job
+    p.jid = job.jid
     record(p, "Предмет выдан. Идёт списание "..A.money(p.price).." EP.", true)
     announce(p)
     s.pending = nil
@@ -680,7 +705,11 @@ function A.commit(c, from, force)
     end
     local p = {who=c.who, price=price, link=s.link, slot=s.slot, since=GetTime(), roll=c.mode=="R" and c.amount or nil}
     s.pending, s.phase = p, "GIVE"
-    s.late, s.taker, s.gone = nil, nil, nil
+    s.taker, s.gone = nil, nil
+    -- An earlier give that the game did not answer may still come true for a few seconds (LATE).
+    -- It stays remembered next to the new one: the game's line «... получает добычу» names the
+    -- player, and that tells which of the two it has carried out.
+    if s.late and GetTime() >= s.late.untilT then s.late = nil end
     record(p, "Запрошена выдача. Получение пока не подтверждено.",true)
     A.emit(nil, "PHASE", s.id, s.phase)
     local _, _, _, quality, locked = GetLootSlotInfo(s.slot)
@@ -785,7 +814,29 @@ function A.lootMessage(msg)
             if A.itemKey(item) ~= A.itemKey(s.link) then return end
             local p = s.pending
             if p and s.phase == "GIVE" then
-                if who == p.who then p.receipt = true; A.trace("Игра подтвердила: "..who.." получает "..plain(item)); checkDelivery() end
+                local q = s.late
+                if q and GetTime() >= q.untilT then q = nil; s.late = nil end
+                if who == p.who then
+                    -- the same player was asked twice on different terms: the game gave the item
+                    -- once, the terms asked last stand, and the leader is told so
+                    if q and q.who == who and q.price ~= p.price then
+                        local function terms(x) return x.price > 0 and ("за "..A.money(x.price).." EP") or "бесплатно" end
+                        local text = who.." получил предмет. Игре отправлялись две выдачи ему: "..terms(q).." и "..terms(p)
+                            ..". Действует последняя: "..terms(p).."."
+                        A.trace(text); A.print(text)
+                    end
+                    s.late = nil
+                    p.receipt = true; A.trace("Игра подтвердила: "..who.." получает "..plain(item)); checkDelivery()
+                elseif q and q.who == who then
+                    -- The game has carried out the earlier give after all. The item is with that
+                    -- player, on the terms of that give; the new give has nothing left to hand out.
+                    local text = "Игра выполнила прошлую выдачу: "..plain(item).." получил "..who
+                        ..". Новая выдача игроку "..p.who.." отменена, EP с него не снимаются."
+                    A.trace(text); A.print(text)
+                    q.receipt, q.cleared, q.closed, q.since = true, p.cleared, p.closed, GetTime()
+                    s.pending, s.late = q, nil
+                    checkDelivery()
+                end
                 return
             end
             if s.gone and GetTime() - s.gone < 3 then return takenBy(s, who) end
@@ -868,9 +919,10 @@ function A.awardTick()
         local status = "Не удалось подтвердить получателя. EP не снято. Сверьте чат добычи"
             ..(p.price > 0 and (": если предмет у игрока, спишите "..A.money(p.price).." EP вручную.") or ".")
         record(p, status)
-        -- a paid item that has left the loot and may well be with the player: on the books as «unknown»
+        -- a paid item that has left the loot and may well be with the player: on the books with
+        -- its price, as «recipient not confirmed» (R). No charge was asked for, so it is not U.
         if p.price > 0 and p.cleared then
-            A.journalAdd(p, "U", A.estimate(p.who))
+            A.journalAdd(p, "R", A.estimate(p.who))
             alarm(p, status, "получатель не подтверждён, EP с "..p.who.." не списано")
         end
         A.endRound("Получатель не подтверждён. EP не снято. Сверьте чат добычи и /arim last.")

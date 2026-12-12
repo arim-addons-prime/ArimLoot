@@ -86,13 +86,24 @@ local function plural(n, one, few, many)
     return many
 end
 local function players(n) return n .. " " .. plural(n, "игрока", "игроков", "игроков") end
--- "-500 EP", "+10%"
+-- "-500 EP", "+10%". For one player, once the change is written, the sum is what was really
+-- written: a fine of 500 takes 120 from a balance of 120, and that is what the journal, the chat
+-- and the player's toast must say. A job in the queue and a change of many players have no such
+-- sum (sum there is the total), they show what was asked.
+local function trimmed(e)
+    return e.scope == "P" and e.state == "A" and e.amount and tonumber(e.sum) and e.sum ~= e.amount
+end
 local function amountText(e)
     if e.pct then return (e.pct < 0 and "-" or "+") .. math.abs(e.pct) .. "%" end
+    if trimmed(e) then return signed(e.sum) .. " EP" end
     if e.amount then return signed(e.amount) .. " EP" end
     return "EP"
 end
 A.pointsAmountText = amountText
+-- «назначено 500»: what was asked, when less was written; nil otherwise
+function A.pointsAsked(e)
+    if trimmed(e) then return "назначено " .. A.money(math.abs(e.amount)) end
+end
 local function targetText(e)
     if e.scope == "R" then return "рейду" end
     if e.scope == "G" then return "гильдии" end
@@ -483,10 +494,16 @@ function A.pointsChange(op)
 end
 
 -- Whom the operation touches: every main once, whoever of its characters was named.
+-- An undo (own) gives back to the very character the change was written to. If that character's
+-- note now names a main, its EP have become another player's: nothing is written there.
 local function build(job)
     local items, seen, skipped = {}, {}, {}
-    local function add(name, delta)
+    local function add(name, delta, own)
         local ep, row, _, _, _, main = A.guildEntry(name)
+        if own and main then
+            skipped[#skipped + 1] = name .. " (теперь альт игрока " .. main .. ": EP не возвращены, сверьте заметки вручную)"
+            return
+        end
         local who = main or name
         if not row then skipped[#skipped + 1] = name .. " (не в гильдии)"; return end
         if not ep then skipped[#skipped + 1] = name .. " (в заметке нет EP)"; return end
@@ -496,7 +513,7 @@ local function build(job)
     end
     if job.list then
         for _, it in ipairs(job.list) do
-            if type(it) == "table" and type(it.who) == "string" and tonumber(it.d) then add(it.who, tonumber(it.d)) end
+            if type(it) == "table" and type(it.who) == "string" and tonumber(it.d) then add(it.who, tonumber(it.d), true) end
         end
     elseif job.scope == "G" then
         for i = 1, GetNumGuildMembers(true) do
@@ -523,17 +540,21 @@ local function writeBatch(job)
     while job.pos <= #job.items and sent < BATCH do
         local it = job.items[job.pos]
         job.pos = job.pos + 1
-        -- read again at the moment of writing: the row and the balance are those of the newest roster
-        local ep, row, before, after = A.guildEntry(it.who)
-        if not ep then
+        -- read again at the moment of writing: the row and the balance are those of the newest roster.
+        -- it.who was the owner of the EP when the operation was read; a note that has since been
+        -- turned into the name of a main would lead the write to that main's balance
+        local ep, row, before, after, _, main = A.guildEntry(it.who)
+        if not ep or main then
             it.lost = true
         else
             local new = math.max(0, math.min(MAX_EP, ep + deltaFor(job, it, ep)))
             it.b, it.a = ep, new
             if new ~= ep then
                 local target = before .. string.format("%d", new) .. after
-                if #target > 31 or not pcall(GuildRosterSetOfficerNote, row, target) then
-                    it.lost, it.a = true, ep
+                if #target > 31 then
+                    it.lost, it.a, it.why = true, ep, "заметка стала бы длиннее 31 символа"
+                elseif not pcall(GuildRosterSetOfficerNote, row, target) then
+                    it.lost, it.a, it.why = true, ep, "игра отклонила запись"
                 else
                     it.t = target
                     sent = sent + 1
@@ -559,14 +580,16 @@ end
 local function finish(job, code, why, cut)
     local items = job.items or {}
     local changedN, sum, same, lost = 0, 0, 0, 0
-    local pending, names = {}, {}
+    local pending, names, missed = {}, {}, {}
     for _, it in ipairs(items) do
         if it.t then
             changedN = changedN + 1
             sum = sum + (it.a - it.b)
             names[#names + 1] = it.who
             if not it.ok then pending[#pending + 1] = it.who end
-        elseif it.lost then lost = lost + 1
+        elseif it.lost then
+            lost = lost + 1
+            missed[#missed + 1] = it.who .. " (" .. (it.why or "заметка изменилась или игрок вышел из гильдии") .. ")"
         elseif it.a then same = same + 1 end
     end
     local head = "EP: " .. amountText(job) .. " " .. targetText(job) .. (job.reason ~= "" and (" (" .. job.reason .. ")") or "")
@@ -574,8 +597,10 @@ local function finish(job, code, why, cut)
     if changedN == 0 then
         local text
         if why then text = "|cffff5a46EP не изменены:|r " .. head .. ". Причина: " .. why .. "."
+        elseif lost > 0 then text = "|cffff5a46EP не изменены:|r " .. head .. ". Не записано: " .. listed(missed, 5) .. "."
         elseif job.scope == "P" and first and first.a then text = head .. ". Ничего не изменено: на балансе " .. A.money(first.b) .. " EP."
         elseif job.scope == "P" then text = head .. ". Ничего не изменено: " .. ((job.skipped and job.skipped[1]) or "игрок не найден") .. "."
+        elseif job.skipped and job.skipped[1] then text = head .. ". Ничего не изменено. Пропущены: " .. listed(job.skipped, 8) .. "."
         else text = head .. ". Ничего не изменено: менять не у кого." end
         A.print(text)
         A.trace(text)
@@ -594,7 +619,8 @@ local function finish(job, code, why, cut)
         if same > 0 then text = text .. " Без изменений: " .. same .. "." end
     end
     if job.skipped and job.skipped[1] and job.scope ~= "P" then text = text .. " Пропущены: " .. listed(job.skipped, 8) .. "." end
-    if lost > 0 then text = text .. " Не записано (заметка изменилась или игрок вышел из гильдии): " .. lost .. "." end
+    -- some of the players did not get the change: said by name, loudly, and never as «the whole raid»
+    if lost > 0 then text = text .. " Не записано у " .. lost .. " из " .. (changedN + lost) .. ": " .. listed(missed, 5) .. "." end
     if why then text = text .. " " .. why .. "." end
     if cut then
         text = text .. " " .. cut .. ": записано у " .. changedN .. " из " .. #items .. "."
@@ -604,10 +630,10 @@ local function finish(job, code, why, cut)
     end
     if code == "U" then
         text = "|cffff5a46Внимание:|r " .. text .. " Запись отправлена, но не подтверждена у: " .. listed(pending, 10) .. ". Сверьте офицерские заметки."
-    elseif cut then
+    elseif cut or lost > 0 then
         text = "|cffff5a46Внимание:|r " .. text
     end
-    if code == "U" or cut then
+    if code == "U" or cut or lost > 0 then
         if UIErrorsFrame and UIErrorsFrame.AddMessage then
             UIErrorsFrame:AddMessage(code == "U" and "Arim Loot: изменение EP не подтверждено" or "Arim Loot: изменение EP записано не всем", 1, .35, .27)
         end
@@ -618,7 +644,9 @@ local function finish(job, code, why, cut)
     local guild = A.myGuild()
     -- the time of the entry is the time the change was asked for: the same that its id carries
     local e = {id = job.id, t = tonumber(job.at) or time(), by = A.me(), scope = job.scope, amount = job.amount, pct = job.pct, reason = job.reason,
-        n = changedN, sum = sum, state = code, undo = job.undo, cut = cut and true or nil, guild = guild or ""}
+        n = changedN, sum = sum, state = code, undo = job.undo, guild = guild or "",
+        -- «a part only» is also a raid or a guild where somebody's note did not take the change
+        cut = (cut or (lost > 0 and job.scope ~= "P")) and true or nil}
     if job.scope == "P" then
         e.who = job.name or first.via or first.who
         e.main, e.ep = first.who ~= e.who and first.who or nil, first.a
@@ -630,8 +658,14 @@ local function finish(job, code, why, cut)
         -- chat hears of a whole change only, and not of one finished long after it was asked for
         if A.pointsOpt("announce") and not cut and time() - (tonumber(job.at) or time()) <= NEWS then
             local channel = job.scope == "G" and "GUILD" or A.groupChannel()
-            local line = A.publicPrefix .. "EP: " .. (job.scope == "R" and "всему рейду" or job.scope == "G" and "всей гильдии" or e.who) .. " "
-                .. amountText(job) .. (job.reason ~= "" and (" - " .. job.reason) or "")
+            -- for one player: what was written (e), not what was asked (job); for many: «всему»
+            -- only when nobody was left out
+            local whom = job.scope == "R" and (lost > 0 and "рейду" or "всему рейду") or job.scope == "G" and (lost > 0 and "гильдии" or "всей гильдии") or e.who
+            local asked = A.pointsAsked(e)
+            local line = A.publicPrefix .. "EP: " .. whom .. " " .. amountText(job.scope == "P" and e or job)
+                .. (asked and (" (" .. asked .. ", на балансе было меньше)") or "")
+                .. (lost > 0 and (", записано у " .. changedN .. " из " .. (changedN + lost)) or "")
+                .. (job.reason ~= "" and (" - " .. job.reason) or "")
             if channel and #line <= 255 then SendChatMessage(line, channel) end
         end
         if job.undo then lastOp, undoing = nil, nil
@@ -642,7 +676,10 @@ local function finish(job, code, why, cut)
             for _, it in ipairs(items) do
                 if it.t then back[#back + 1] = {who = it.who, d = it.b - it.a} end
             end
-            lastOp = {scope = job.scope, who = e.who, amount = job.amount and -job.amount, pct = job.pct and -job.pct, list = back,
+            -- the undo of one player's change is named by what was written, like the change itself
+            local amount = job.amount and -job.amount
+            if job.scope == "P" and job.amount and sum ~= 0 then amount = -sum end
+            lastOp = {scope = job.scope, who = e.who, amount = amount, pct = job.pct and -job.pct, list = back,
                 reason = job.reason, line = A.pointsLine(e)}
         end
     elseif not job.auto or job.undo then
@@ -716,6 +753,12 @@ function A.pointsTimeout(job)
     return finish(job, unconfirmed(job) == 0 and "A" or "U", nil, unwritten(job))
 end
 
+-- A line for the report (Log.lua): an operation that is still in the queue.
+function A.pointsJobLine(job)
+    local done, all = (tonumber(job.pos) or 1) - 1, type(job.items) == "table" and #job.items or nil
+    return (job.undo and "отмена: " or "изменение EP: ") .. amountText(job) .. " " .. targetText(job)
+        .. (all and (", обработано игроков " .. math.min(done, all) .. " из " .. all) or ", ждёт список гильдии")
+end
 -- The last change made in this session, to take it back.
 function A.pointsUndoLine() return lastOp and lastOp.line end
 -- an EP operation of ours is still waiting or being written
@@ -739,11 +782,29 @@ function A.pointsUndo()
 end
 
 ---------------------------------------------------------------- EP by the clock
--- The raid gets «amount» EP every «minutes» while the one who switched it on stays in the group.
-function A.pointsTimer()
+-- The raid gets «amount» EP every «minutes» while the one who switched it on stays in the group
+-- it was switched on in. The timer stops by itself, without waiting for the next award:
+--   * five seconds after the player is left without a group;
+--   * when nobody of the group it was running for is in the group any more (the player left
+--     one raid and joined another before those five seconds were over).
+-- The record lives in the saved variables and comes back after /reload, so it is checked every
+-- time it is read: a record with no time of the next award, no sum or no interval is switched off
+-- with one line in the chat instead of a Lua error at every tick.
+local ALONE = 5
+local function timerRecord()
     local t = db().timer
-    if type(t) == "table" and t.on and t.by == A.me() then return t end
+    if type(t) ~= "table" or not t.on or t.by ~= A.me() then return end
+    local minutes, amount, nextAt = tonumber(t.minutes), tonumber(t.amount), tonumber(t.next)
+    if not (minutes and amount and nextAt) or minutes < 1 or minutes > 240 or minutes % 1 ~= 0
+        or amount < 1 or amount > LIMIT or amount % 1 ~= 0 then
+        t.on = false
+        A.print("Таймер EP выключен: его запись в сохранённых настройках повреждена. Если он нужен, включите его заново.")
+        return
+    end
+    t.minutes, t.amount, t.next = minutes, amount, nextAt
+    return t
 end
+function A.pointsTimer() return timerRecord() end
 function A.pointsTimerStop(why)
     local t = db().timer
     if type(t) ~= "table" or not t.on then return end
@@ -758,28 +819,58 @@ function A.pointsTimerStart(amount, minutes, reason)
     if not minutes or minutes < 1 or minutes > 240 or minutes % 1 ~= 0 then return false, "Интервал: от 1 до 240 минут." end
     if #groupNames() == 0 then return false, "Таймер начисляет EP рейду: сначала соберите группу или рейд." end
     reason = cleanReason(reason)
-    db().timer = {on = true, by = A.me(), amount = amount, minutes = minutes, reason = reason, next = time() + minutes * 60}
+    db().timer = {on = true, by = A.me(), amount = amount, minutes = minutes, reason = reason, next = time() + minutes * 60,
+        roster = groupNames()}
     A.print("Начисление EP по таймеру включено: +" .. A.money(amount) .. " EP рейду каждые " .. minutes .. " мин. Первое начисление через " .. minutes .. " мин.")
     changed()
     return true
 end
 local loadedAt = GetTime()
+local aloneSince, groupAt = nil, 0
+-- is the group the one the timer was running for? Looked at twice a second.
+local function timerGroup(t)
+    local clock = GetTime()
+    if clock < groupAt then return true end
+    groupAt = clock + .5
+    local names = groupNames()
+    if #names == 0 then
+        aloneSince = aloneSince or clock
+        if clock - aloneSince >= ALONE then A.pointsTimerStop("вы не в группе"); return false end
+        return true
+    end
+    aloneSince = nil
+    local me, was = A.me(), type(t.roster) == "table" and t.roster or nil
+    if was then
+        local now, others, kept = {}, 0, 0
+        for _, name in ipairs(names) do now[name] = true end
+        for _, name in ipairs(was) do
+            if name ~= me then
+                others = others + 1
+                if now[name] then kept = kept + 1 end
+            end
+        end
+        if others > 0 and kept == 0 then
+            A.pointsTimerStop("состав группы полностью сменился: это уже другой рейд")
+            return false
+        end
+    end
+    t.roster = names
+    return true
+end
 local function timerTick()
-    local t = db().timer
-    if type(t) ~= "table" or not t.on or t.by ~= A.me() then return end
+    local t = timerRecord()
+    if not t then aloneSince = nil; return end
     local now = time()
-    if now < (tonumber(t.next) or 0) then return end
-    local minutes, amount = tonumber(t.minutes), tonumber(t.amount)
-    if not minutes or not amount then t.on = false; return end
     -- the game was closed for longer than one interval: the raid it was started for is over
-    if now - t.next > minutes * 60 then return A.pointsTimerStop("игра была закрыта дольше одного интервала") end
+    if now - t.next > t.minutes * 60 then return A.pointsTimerStop("игра была закрыта дольше одного интервала") end
     -- right after a login or /reload the client does not yet know the group and the guild rights:
     -- «not in a group» and «no rights» mean nothing until it does
     local up = GetTime() - loadedAt
     if up < 20 or (up < 90 and GetNumGuildMembers(true) == 0) then return end
-    if #groupNames() == 0 then return A.pointsTimerStop("вы не в группе") end
-    t.next = now + minutes * 60
-    local ok, err = A.pointsChange({scope = "R", amount = amount, reason = (t.reason and t.reason ~= "") and t.reason or "Таймер", auto = true})
+    if not timerGroup(t) then return end
+    if now < t.next or aloneSince then return end
+    t.next = now + t.minutes * 60
+    local ok, err = A.pointsChange({scope = "R", amount = t.amount, reason = (t.reason and t.reason ~= "") and t.reason or "Таймер", auto = true})
     if not ok then A.pointsTimerStop(err) end
 end
 
@@ -890,6 +981,11 @@ end
 -- records {time, "EP"/"GP"/"BI", name, reason, amount, officer}. They can be read only while the
 -- EPGP addon is switched on (the game loads an addon's saved variables with the addon). Nothing
 -- of EPGP is called. A mass award is one record per member there; here it becomes one entry.
+--
+-- Only the log EPGP kept for the player's present guild is taken. A log of another guild (the
+-- character was in it before, another character of the account is) is that guild's history:
+-- carried over, it would get this guild's name and travel to its members with the journal.
+-- Returns the log and the guild's name; or nil, nil and the other logs found («name (records)»).
 function A.pointsImportSource()
     local root = type(EPGP_DB) == "table" and type(EPGP_DB.namespaces) == "table" and EPGP_DB.namespaces.log
     local profiles = type(root) == "table" and root.profiles
@@ -897,11 +993,12 @@ function A.pointsImportSource()
     local guild = A.myGuild()
     local own = guild and profiles[guild]
     if type(own) == "table" and type(own.log) == "table" then return own.log, guild end
-    local best, bestName
+    local others = {}
     for name, p in pairs(profiles) do
-        if type(p) == "table" and type(p.log) == "table" and (not best or #p.log > #best) then best, bestName = p.log, name end
+        if type(p) == "table" and type(p.log) == "table" and #p.log > 0 then others[#others + 1] = tostring(name) .. " (" .. #p.log .. ")" end
     end
-    return best, bestName
+    table.sort(others)
+    return nil, nil, others
 end
 local function checksum(s)
     local h = 5381
@@ -913,7 +1010,11 @@ function A.pointsImport()
     if not A.pointsOn() then return nil, "Модуль EP выключен." end
     local guild = A.myGuild()
     if not guild then return nil, "Вы не в гильдии." end
-    local source = A.pointsImportSource()
+    local source, _, others = A.pointsImportSource()
+    if not source and others and others[1] then
+        return nil, "В EPGP нет журнала гильдии " .. guild .. ". Есть журналы других гильдий: " .. listed(others, 5)
+            .. ". Чужая история не переносится: она попала бы в журнал вашей гильдии под её именем."
+    end
     if not source then
         return nil, "Журнал EPGP не найден. Включите аддон EPGP (он нужен только на время переноса), зайдите в игру персонажем, у которого этот журнал есть, и повторите."
     end
@@ -966,6 +1067,19 @@ function A.pointsImport()
 end
 
 ---------------------------------------------------------------- switches and the clock
+-- «Сбросить все настройки»: the sums, the alerts and the switch of the module go back to what a
+-- new install has, and a running timer is stopped (it would go on awarding with sums the player
+-- has just asked to forget). The journal, the queue and the notes are not settings.
+-- Returns true when a timer was stopped.
+function A.pointsResetOptions()
+    local d = db()
+    for key in pairs(defaults) do d[key] = nil end
+    local running = A.pointsTimer() ~= nil
+    if running then A.pointsTimerStop("настройки сброшены") end
+    if not A.pointsOn() then A.pointsSetOn(true) end
+    changed()
+    return running
+end
 function A.pointsSetOn(v)
     v = v and true or false
     if A.pointsOn() == v then return end

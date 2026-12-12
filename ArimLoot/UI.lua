@@ -433,12 +433,15 @@ local function footer(s,manager,y,ep,rolls)
         message,tone="Отменить розыгрыш для всего рейда?",t.c.warn
     elseif not message then
         if not active then message=s.bag and "Подводятся итоги розыгрыша." or "Идёт выдача предмета."
-        elseif not s.balance then message=A.rollOpen(s) and "Баланс EP пока неизвестен. Можно бросить Roll." or "Баланс EP пока неизвестен."
+        -- whom the buttons below will give the item to comes before everything else: the leader's
+        -- own unknown balance (it is in the header) must not stand in place of «not the leader»
         elseif manager and r then
             if valid then
                 local first=A.rows(r.mode)[1]
                 local leads=first and first.amount==r.amount and (r.mode=="R" or first.name==A.selected)
-                message=(leads and "Победитель: " or "Получит не лидер: ")..A.selected
+                local function result(x) return r.mode=="E" and (A.money(x).." EP") or tostring(x) end
+                message=leads and ("Победитель: "..A.selected) or ("Получит не лидер: "..A.selected.." ("..result(r.amount)..")"
+                    ..(first and (". Лидер: "..first.name.." ("..result(first.amount)..")") or ""))
                 tone=leads and t.c.good or t.c.gold
                 -- said before the click: the game will not hand loot to a player who is offline or far away
                 local level,why
@@ -449,6 +452,7 @@ local function footer(s,manager,y,ep,rolls)
                 message="Этому игроку пока нечего выдавать: нет результата."
                 tone=t.c.warn
             end
+        elseif not s.balance then message=A.rollOpen(s) and "Баланс EP пока неизвестен. Можно бросить Roll." or "Баланс EP пока неизвестен."
         elseif ep[2] and ep[1].amount==ep[2].amount then
             message="Первым поставил "..A.money(ep[1].amount).." EP: "..ep[1].name
         elseif manager and #ep+#rolls>0 then
@@ -721,7 +725,13 @@ function A.draw()
         or "Один результат от 1 до 100. Выбор действует до конца лота. Обычный /roll в чат тоже засчитывается.")
     -- layout: one row when everything fits, otherwise EP and Roll on top, the extras below
     show(beat,useBeat); show(allin,useAllIn)
-    local w={bid=natural("+"..A.money(s.step).." EP"),beat=natural("Перебить"),allin=natural("All in"),roll=natural("Roll 1-100",true)}
+    -- A caption that a click or the gate swaps in is measured too («50 000?» with its tick is
+    -- wider than «All in»): the row has its final shape before the first click, and the question
+    -- of the second one fits the button it appears on.
+    local w={bid=natural(bidGate=="closed" and "Ставки закрыты" or ("+"..A.money(s.step).." EP"),open and bidGate=="later"),
+        beat=math.max(natural("Перебить"),natural(A.money(beatArmed and armed.amount or target or 0).."?",true)),
+        allin=math.max(natural("All in"),natural(A.money(allArmed and armed.amount or total or 0).."?",true)),
+        roll=math.max(natural("Roll 1-100",true),natural("Ещё /roll",true),rollGate=="closed" and natural("Ролл закрыт") or 0)}
     local first={bid}
     if useBeat then first[#first+1]=beat end
     if useAllIn then first[#first+1]=allin end

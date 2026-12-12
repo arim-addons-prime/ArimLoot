@@ -112,16 +112,24 @@ function ui.show(region, on) if on then region:Show() else region:Hide() end end
 -- applies what was typed only when it loses the keyboard. So every button, tile and checkbox
 -- first makes the field with the keyboard apply its text: otherwise it would act on the number
 -- the field held before, while the field shows the new one.
-local focused
+--
+-- A field may refuse what was typed (0 where a sum is expected) and show its old number again.
+-- ui.settle() then returns false, and a button does not act: its click was made looking at the
+-- number the field has just thrown away. ui.refusals counts such refusals; an «are you sure»
+-- remembers the count and does not survive one.
+local focused, refused
+ui.refusals = 0
 function ui.settle()
     local e = focused
-    if not e then return end
-    focused = nil
+    if not e then return true end
+    focused, refused = nil, nil
     e:ClearFocus()
     if e.focus then                      -- the client has not told the field yet: do it for it
         local lost = e:GetScript("OnEditFocusLost")
         if lost then lost(e) end
     end
+    if refused == e then refused = nil; return false end
+    return true
 end
 local function gained(e) focused = e end
 local function lost(e) if focused == e then focused = nil end end
@@ -351,8 +359,12 @@ function ui.button(parent, caption, onClick, primary)
     b:SetScript("OnMouseDown", function(self) if self.on then self.down = true; paintButton(self) end end)
     b:SetScript("OnMouseUp", function(self) self.down = nil; paintButton(self) end)
     b:SetScript("OnClick", function(self, ...)
-        ui.settle()
+        local settled = ui.settle()
         if not self.on then return end
+        if not settled then
+            A.print("Нажатие не выполнено: число в поле не подошло и возвращено прежнее. Проверьте его и нажмите ещё раз.")
+            return
+        end
         PlaySound("igMainMenuOptionCheckBoxOn")
         if onClick then onClick(self, ...) end
     end)
@@ -499,6 +511,7 @@ function ui.check(parent, caption, onChange)
             self.fill:SetGradientAlpha("VERTICAL", r * .8, g * .8, b * .8, 1, r, g, b, 1)
         end
         self.label:SetTextColor(A.rgb(self.on and t.c.ink or t.c.btnOff))
+        self:Fit()
     end
     c:SetScript("OnEnter", function(self) self.over = true; refresh(self) end)
     c:SetScript("OnLeave", function(self) self.over = nil; refresh(self) end)
@@ -512,7 +525,14 @@ function ui.check(parent, caption, onChange)
     end)
     function c:Set(v) self.value = v and true or false; refresh(self) end
     function c:SetOn(v) self.on = v and true or false; refresh(self) end
-    function c:Fit() self:SetWidth(22 + self.label:GetStringWidth()) end
+    -- The click area is the box with its whole caption, whatever the font of the theme: a caption
+    -- longer than a fixed width would stick out of it and not answer a click on its last words.
+    -- SetSpan(w) gives a fixed width instead: a column, a row shared with another widget.
+    function c:Fit()
+        if self.span then return self:SetWidth(self.span) end
+        self:SetWidth(math.max(40, 22 + math.ceil(self.label:GetStringWidth() or 0)))
+    end
+    function c:SetSpan(w) self.span = w; self:SetWidth(w) end
     return register(c, refresh)
 end
 
@@ -532,10 +552,18 @@ function ui.edit(parent, width, digits, onCommit)
     local function commit(self)
         if self.committing then return end
         self.committing = true
-        local accepted = onCommit(tonumber(self:GetText()))
+        local typed = self:GetText() or ""
+        local accepted = onCommit(tonumber(typed))
         if accepted then self.saved = accepted end
-        self:SetText(tostring(self.saved or ""))
+        local kept = tostring(self.saved or "")
+        self:SetText(kept)
         self.committing = nil
+        if not accepted and typed ~= kept then
+            -- the field is back to its old number: say so, and stop the click that came with it
+            refused = self
+            ui.refusals = ui.refusals + 1
+            A.print("«" .. typed .. "» не подходит" .. (self.range and (": нужно " .. self.range) or "") .. ". В поле осталось " .. (kept ~= "" and kept or "прежнее значение") .. ".")
+        end
     end
     e:SetScript("OnEditFocusGained", function(self) self.focus = true; gained(self); refresh(self); self:HighlightText() end)
     e:SetScript("OnEditFocusLost", function(self) self.focus = nil; lost(self); refresh(self); commit(self) end)
@@ -638,7 +666,7 @@ function ui.radio(parent, width, options, onChange)
             s:Set(option[1])
             if changed then onChange(option[1]) end
         end)
-        c:SetWidth(width)
+        c:SetSpan(width)
         c:SetPoint("TOPLEFT", s, "TOPLEFT", 0, -(i - 1) * 21)
         c.key = option[1]
         s.items[i] = c

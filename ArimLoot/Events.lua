@@ -13,6 +13,8 @@ local function roster()
         A.close("Состав группы или ответственный изменились. Если выдача уже началась, проверьте /arim last.")
     end
     if master~=lastMaster then lastMaster=master; A.sync() end
+    -- the chosen player has left: his row is gone from the list, and the choice goes with it
+    if A.s and A.selected and not A.s.localControls and not A.groupUnit(A.selected) then A.selected,A.confirm=nil,nil end
     if A.s then A.draw() end
     if A.lootOpen then A.updatePicker() end
 end

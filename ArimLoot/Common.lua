@@ -263,6 +263,15 @@ local function digits(note, left, value, right)
     local n = tonumber(value)
     if n and n <= A.limit then return n, note:sub(1, left-1), note:sub(right) end
 end
+-- What a note looks like, without its words: for the trace and the report, which are copied to
+-- whoever maintains the addon. An officer note may hold anything besides the EP.
+function A.noteShape(note)
+    if type(note) ~= "string" then return "заметки нет" end
+    local ep, before, after = A.parseNote(note)
+    if not ep then return "вид заметки: без EP, "..#note.." байт" end
+    if before == "" and after:match("^,%-?%d+$") then return "вид заметки: EP,GP" end
+    return "вид заметки: "..(before ~= "" and ("текст "..#before.." б. + ") or "").."EP"..(after ~= "" and (" + текст "..#after.." б.") or "")
+end
 function A.parseNote(note)
     if type(note) ~= "string" then return end
     -- an empty note is «0 EP, 0 GP», as EPGP reads it; the first write makes it "EP,0"

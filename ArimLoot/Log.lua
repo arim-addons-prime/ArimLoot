@@ -173,6 +173,14 @@ end
 
 ---------------------------------------------------------------- report
 -- One text with everything needed to see what went wrong: /arim report shows it for copying.
+-- Lines written by versions before 3.2.3 quote officer notes in full («...» -> «...»). The report
+-- is made to be copied to somebody else: what stands between such quotes is cut out of it.
+local OPEN, CLOSE = "\194\171", "\194\187"
+local function hideNotes(text)
+    text = text:gsub("(заметка [^\n]-: )" .. OPEN .. "[^\n]-" .. CLOSE .. " %-> " .. OPEN .. "[^\n]-" .. CLOSE, "%1(текст заметки скрыт)")
+    text = text:gsub("%(заметка: " .. OPEN .. "[^\n]-" .. CLOSE .. "%)", "(текст заметки скрыт)")
+    return text
+end
 function A.reportText()
     local d = db() or {}
     local out = {}
@@ -200,7 +208,12 @@ function A.reportText()
     if charges[1] then
         add("Списаний в очереди: " .. #charges)
         for _, j in ipairs(charges) do
-            if type(j) == "table" then add("  " .. tostring(j.who) .. ", " .. tostring(j.price) .. " EP, " .. plain(j.link) .. ", шаг " .. tostring(j.phase)) end
+            if type(j) == "table" and j.kind == "P" then
+                -- a change of EP (Points.lua) has no item and no price
+                add("  " .. (A.pointsJobLine and A.pointsJobLine(j) or "изменение EP") .. ", шаг " .. tostring(j.phase))
+            elseif type(j) == "table" then
+                add("  " .. tostring(j.who) .. ", " .. tostring(j.price) .. " EP, " .. plain(j.link) .. ", шаг " .. tostring(j.phase))
+            end
         end
     end
     add("")
@@ -222,7 +235,7 @@ function A.reportText()
     local from = math.max(1, #trace - 199)
     add("ЖУРНАЛ ШАГОВ: строки " .. from .. "-" .. #trace .. " из " .. #trace)
     for i = from, #trace do add(tostring(trace[i])) end
-    return table.concat(out, "\n")
+    return hideNotes(table.concat(out, "\n"))
 end
 function A.logClear()
     local d = db()
@@ -296,6 +309,18 @@ function A.showReport()
         wipe:SetWidth(150); wipe:SetHeight(24)
         wipe:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -PAD, 12)
         frame.wipe = wipe
+        -- the question goes away by itself when its four seconds are over, and with the window
+        local function calm(self)
+            if wipe.armed and (self ~= frame or GetTime() > wipe.armed) then wipe.armed = nil; wipe:SetLabel("Очистить журнал") end
+        end
+        local since = 0
+        frame:SetScript("OnUpdate", function(self, elapsed)
+            since = since + elapsed
+            if since < .5 then return end
+            since = 0
+            calm(self)
+        end)
+        frame:HookScript("OnHide", function() calm() end)
         frame.paintText = function()
             local t = A.theme
             if not t then return end

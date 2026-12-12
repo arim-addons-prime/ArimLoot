@@ -265,7 +265,18 @@ local function applyRow(name, mode, amount, order)
     if old and (old.mode ~= mode or amount < old.amount) then return end
     if mode=="E" then
         if not order or order<1 or order>A.limit or order%1~=0 then return end
-        if old and (amount==old.amount or order<=old.order) then return end
+        if old and (amount==old.amount or order<=old.order) then
+            -- The owner of the lot answers a raise that came after the bids were closed with the
+            -- row that stands (an owner on 3.2.3 also says «NO ... L»). The raise is given up:
+            -- otherwise it would be asked again every three seconds and shown as «отправляется».
+            if name==A.me() and amount==old.amount and s.choice=="E" and (s.desired or 0)>amount and not A.bidOpen(s) then
+                s.desired,s.sendAt=amount,nil
+                A.trace("Повышение опоздало: ставки закрыты, принято "..tostring(amount).." EP")
+                A.note("Повышение опоздало: ставки уже закрыты. Принята ставка "..A.money(amount).." EP.")
+                A.draw()
+            end
+            return
+        end
     end
     local me=A.me()
     local led=mode=="E" and name~=me and s.rows[me] and s.rows[me].mode=="E" and A.leader()==me
@@ -311,7 +322,13 @@ local function submit(n, mode, wanted)
     if r and r.mode ~= mode then return end
     local left=A.rollLeft(s)
     if (mode=="R" and not A.rollOpen(s)) or (mode=="E" and not A.bidOpen(s)) then
-        if r then return emit(n,"ROW",s.id,n,r.mode,r.amount,r.order) end
+        if r then
+            -- a raise that came after the bids were closed is refused by name («L», late), with the
+            -- sum that stands: the client stops asking for it
+            local late=mode=="E" and tonumber(wanted)
+            if late and late>r.amount then emit(n,"NO",s.id,late,r.amount,estimate(n) or "?","L") end
+            return emit(n,"ROW",s.id,n,r.mode,r.amount,r.order)
+        end
         return emit(n,"GATE",s.id,mode,math.ceil(left*10))
     end
     if mode == "R" then
@@ -475,10 +492,19 @@ inbound = function(msg, sender)
         elseif op == "NO" then
             local rejected, accepted = tonumber(v[3]), tonumber(v[4]) or 0
             if s.choice == "E" and rejected and s.desired >= rejected and (not s.rows[A.me()] or s.rows[A.me()].amount <= accepted) then
-                s.desired, s.balance, s.sendAt = accepted, tonumber(v[5]), nil
+                if v[6] == "L" then
+                    -- the raise came after the bids were closed: the balance has nothing to do with it
+                    s.desired, s.sendAt = accepted, nil
+                    if tonumber(v[5]) then s.balance = tonumber(v[5]) end
+                    A.trace("Повышение до "..tostring(rejected).." EP опоздало: ставки закрыты, принято "..tostring(accepted))
+                    A.note("Повышение опоздало: ставки уже закрыты. Принята ставка "..A.money(accepted).." EP.")
+                else
+                    s.desired, s.balance, s.sendAt = accepted, tonumber(v[5]), nil
+                    A.trace("Ставка "..tostring(rejected).." EP отклонена, принято "..tostring(accepted)..", баланс по данным ответственного: "..tostring(v[5]))
+                    A.note("Ставка отклонена. Проверьте доступный баланс EP.")
+                end
                 if accepted == 0 then s.choice = nil end
-                A.trace("Ставка "..tostring(rejected).." EP отклонена, принято "..tostring(accepted)..", баланс по данным ответственного: "..tostring(v[5]))
-                A.note("Ставка отклонена. Проверьте доступный баланс EP.")
+                A.draw()
             end
             return
         elseif op == "LOOK" and v[3] and A.groupUnit(v[3]) then
