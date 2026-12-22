@@ -6,7 +6,7 @@
 --   ArimMinimap.register{key, name, icon, order, hint, click = fn, rightClick = fn or nil,
 --       shown = fn -> bool or nil, angle = fn -> degrees or nil, setAngle = fn(degrees) or nil}
 --   ArimMinimap.refresh()   - after an addon's "button at the minimap" option changed
-local VERSION = 1
+local VERSION = 2
 local M = rawget(_G, "ArimMinimap")
 if type(M) == "table" and (tonumber(M.version) or 0) >= VERSION then return end
 M = type(M) == "table" and M or {}
@@ -65,9 +65,12 @@ end
 function M.setAngle(v)
     for _, e in pairs(M.entries) do if e.setAngle then pcall(e.setAngle, v) end end
 end
+-- ElvUI and its plugins (WindTools) can take the buttons of the minimap into a panel of their own:
+-- the button is then a child of that panel, its place is theirs and it cannot be dragged
+local function atMinimap() return M.button:GetParent() == Minimap end
 function M.place()
     local b = M.button
-    if not b then return end
+    if not b or not atMinimap() then return end
     local a = rad(M.angle())
     local r = (Minimap:GetWidth() or 140) / 2 + 6
     b:ClearAllPoints()
@@ -229,7 +232,7 @@ function M.build()
             for _, e in ipairs(list) do GameTooltip:AddLine(e.name or e.key, 1, 1, 1) end
             GameTooltip:AddLine("Щелчок - выбрать аддон", .82, .86, .89)
         end
-        GameTooltip:AddLine("Тяните, чтобы передвинуть", .6, .6, .6)
+        if atMinimap() then GameTooltip:AddLine("Тяните, чтобы передвинуть", .6, .6, .6) end
         GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
