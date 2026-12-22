@@ -37,7 +37,7 @@ close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(PAD - 2), -8)
 local pinDown                -- folds the window into its button, see «the window's button» below
 local fold = ui.iconButton(f, "fold", 16, function() pinDown() end)
 fold:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(PAD + 20), -8)
-ui.tip(fold, "Свернуть в кнопку", "Вместо окна останется круглая кнопка, как у миникарты. Её можно перетащить в любое место; щелчок по ней снова открывает окно.")
+ui.tip(fold, "Свернуть в кнопку", "Вместо окна останется круглая кнопка. Сначала она появляется под курсором: перетащите её, куда удобно, например к миникарте. Щелчок по ней снова открывает окно.")
 local gear = ui.iconButton(f, "gear", 16, function() A.showSettings(A.pointsPage) end)
 gear:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(PAD + 42), -8)
 ui.tip(gear, "Настройки модуля EP", "Суммы по умолчанию, таймер, списание со всей гильдии, перенос журнала EPGP.")
@@ -359,6 +359,14 @@ f:SetScript("OnHide", function()
     armed, shownOrder = nil, nil
     inUse()
 end)
+-- the button has been dragged somewhere by the player (until then it is only the folded window)
+local function pinPlaced()
+    local at = ArimLootDB.ArimLootPointsButton
+    return type(at) == "table" and not at.fresh
+end
+local function pinRemove()
+    ArimLootDB.epPinned, ArimLootDB.ArimLootPointsButton = nil, nil
+end
 function A.pointsShow()
     if not A.pointsOn() then
         return A.print(A.role() == "leader" and "Модуль EP выключен: настройки (/arim), вкладка «EP»."
@@ -368,7 +376,8 @@ function A.pointsShow()
         if not A.restoreFrame(f) then A.anchorFrame(f, 300, 240) end
     end
     f:Show()
-    inUse()
+    if not pinPlaced() then pinRemove() end
+    A.pointsPin()
     A.refreshGuild()
     draw()
 end
@@ -382,14 +391,18 @@ end
 
 ---------------------------------------------------------------- the window's button
 -- «Свернуть» leaves a round button in place of the window, the size and the look of the buttons
--- at the minimap. It is dragged anywhere, remembers its place and stays between sessions; a click
--- opens the window and folds it again, a right click takes the button away. The cross of the
--- window closes the window only.
+-- at the minimap. It appears right under the cursor and glows for a second, ready to be dragged.
+-- Dragged once, it is a button of its own: it stays where it was put, also between sessions and
+-- while the window is open, and the cross closes the window only. Until then it is just the folded
+-- window: opening the window takes it away, and the next «Свернуть» puts it under the cursor again.
+-- A click opens the window and folds it, a right click takes the button away.
 -- It is a child of UIParent and not of the minimap: ElvUI and its plugins collect everything
 -- that sits on the minimap into a panel of theirs and take the dragging away from it.
+local GLOW = 1                 -- seconds
 local pin
+-- 3.5.0 put the button beside the minimap and kept no place for it until it was dragged: it is
+-- still found there, at the lower left corner or on the other side when there is no room
 local function pinHome()
-    -- beside the lower left corner of the minimap, or on its other side when there is no room
     local x, top = 0, 0
     local l, r, b = Minimap and Minimap:GetLeft(), Minimap and Minimap:GetRight(), Minimap and Minimap:GetBottom()
     if l and r and b then
@@ -404,7 +417,7 @@ local function makePin()
     pin = CreateFrame("Button", "ArimLootPointsButton", UIParent)
     pin:Hide()
     pin:SetWidth(31); pin:SetHeight(31)
-    pin:SetFrameStrata("MEDIUM"); pin:SetFrameLevel(8)
+    pin:SetFrameLevel(8)
     pin:SetMovable(true); pin:SetClampedToScreen(true); pin:EnableMouse(true)
     pin:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
     local back = pin:CreateTexture(nil, "BACKGROUND")
@@ -415,21 +428,35 @@ local function makePin()
     local border = pin:CreateTexture(nil, "OVERLAY")
     border:SetWidth(53); border:SetHeight(53); border:SetPoint("TOPLEFT", pin, "TOPLEFT", 0, 0)
     border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    pin.glow = pin:CreateTexture(nil, "BORDER")
+    pin.glow:SetTexture("Interface\\Cooldown\\starburst"); pin.glow:SetBlendMode("ADD")
+    pin.glow:SetVertexColor(1, .82, .35)
+    pin.glow:SetWidth(78); pin.glow:SetHeight(78); pin.glow:SetPoint("CENTER", pin, "CENTER", 0, 1)
+    pin.glow:Hide()
     pin:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     A.dragHandle(pin, pin)
     pin:HookScript("OnDragStart", function() GameTooltip:Hide() end)
     -- the place is kept in the addon's own settings, not in the client's list of moved frames
-    pin:HookScript("OnDragStop", function(self) self:SetUserPlaced(false) end)
+    pin:HookScript("OnDragStop", function(self) self:SetUserPlaced(false); A.pointsPin() end)
     pin:SetScript("OnClick", function(_, button)
+        -- the second half of a double click on «Свернуть» lands here
+        if GetTime() - (pin.foldedAt or 0) < .3 then return end
         ui.settle()
         GameTooltip:Hide()
         PlaySound("igMainMenuOptionCheckBoxOn")
         if button ~= "RightButton" then return A.pointsToggle() end
-        ArimLootDB.epPinned = nil
+        pinRemove()
         A.pointsPin()
         A.print("Кнопка окна EP убрана. Вернуть её: значок «Свернуть» в окне EP рейда (/arim ep).")
     end)
     ui.tip(pin, "EP рейда", "Щелчок - открыть или свернуть окно. Перетащите кнопку, чтобы переставить. Правый щелчок - убрать кнопку.")
+end
+-- bright for the first half of the time, then fades out
+local function glowStep(self)
+    local left = 1 - (GetTime() - self.foldedAt) / GLOW
+    if left > 0 then return self.glow:SetAlpha(math.min(1, left * 2)) end
+    self.glow:Hide()
+    self:SetScript("OnUpdate", nil)
 end
 -- shows the button when the window is pinned and the module is on; called at login, after a reset
 -- of the settings and whenever either of the two changes
@@ -437,18 +464,33 @@ function A.pointsPin()
     local on = ArimLootDB.epPinned == true and A.pointsOn()
     if on and not pin then makePin() end
     if on and not pin:IsShown() and not A.restoreFrame(pin) then pinHome() end
-    if pin then show(pin, on) end
+    if pin then
+        -- a button without a place of its own may have appeared over an open window (the settings)
+        pin:SetFrameStrata(pinPlaced() and "MEDIUM" or "FULLSCREEN")
+        show(pin, on)
+    end
     inUse()
 end
+local told
 pinDown = function()
-    local first = ArimLootDB.epPinned ~= true
-    ArimLootDB.epPinned = true
-    A.pointsPin()
-    f:Hide()
-    if first then
-        A.print("Окно EP свёрнуто в кнопку" .. (ArimLootDB.ArimLootPointsButton and "" or " у миникарты")
-            .. ". Её можно перетащить; щелчок открывает окно, правый щелчок убирает кнопку.")
+    if not pinPlaced() then
+        -- the middle of the coin comes under the tip of the cursor
+        local x, y = GetCursorPosition()
+        local k = UIParent:GetEffectiveScale()
+        ArimLootDB.ArimLootPointsButton = {x / k - UIParent:GetWidth() / 2,
+            y / k + 14.5 - UIParent:GetHeight() / 2, anchor = "TOP", fresh = true}
+        if not told then
+            told = true
+            A.print("Окно EP свёрнуто в кнопку под курсором. Перетащите её, куда удобно: там она и останется. Щелчок открывает окно, правый щелчок убирает кнопку.")
+        end
     end
+    ArimLootDB.epPinned = true
+    f:Hide()
+    GameTooltip:Hide()
+    A.pointsPin()
+    pin.foldedAt = GetTime()
+    pin.glow:SetAlpha(1); pin.glow:Show()
+    pin:SetScript("OnUpdate", glowStep)
 end
 A.pointsModuleChanged = function()
     if not A.pointsOn() then f:Hide() end
@@ -664,7 +706,7 @@ function A.pointsPages(api)
     local half = math.floor(CW / 2)
     local openBtn = ui.button(p, "Окно EP рейда", function() A.pointsShow() end, true)
     openBtn:SetWidth(half - 3); openBtn:SetHeight(24)
-    ui.tip(openBtn, "Список рейда с балансами", "Мёртвые сверху, у каждого кнопки штрафа и награды. Окно сворачивается в кнопку у миникарты. Команда: /arim ep.")
+    ui.tip(openBtn, "Список рейда с балансами", "Мёртвые сверху, у каждого кнопки штрафа и награды. Окно сворачивается в кнопку, её можно поставить у миникарты. Команда: /arim ep.")
     -- the same list a raider has as a tab: everyone in the guild with EP, the richest first
     local guildBtn = ui.button(p, "EP гильдии", function() A.showSettings(A.guildPage) end, true)
     guildBtn:SetWidth(CW - half - 3); guildBtn:SetHeight(24)
