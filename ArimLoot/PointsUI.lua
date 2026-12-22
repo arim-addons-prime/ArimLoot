@@ -34,8 +34,12 @@ local title = ui.line(f, "title", 220)
 place(title, f, PAD, 7); title:SetText("EP рейда")
 local close = ui.iconButton(f, "close", 16, function() f:Hide() end)
 close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(PAD - 2), -8)
+local pinDown                -- folds the window into its button, see «the window's button» below
+local fold = ui.iconButton(f, "fold", 16, function() pinDown() end)
+fold:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(PAD + 20), -8)
+ui.tip(fold, "Свернуть в кнопку", "Вместо окна останется круглая кнопка, как у миникарты. Её можно перетащить в любое место; щелчок по ней снова открывает окно.")
 local gear = ui.iconButton(f, "gear", 16, function() A.showSettings(A.pointsPage) end)
-gear:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(PAD + 20), -8)
+gear:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(PAD + 42), -8)
 ui.tip(gear, "Настройки модуля EP", "Суммы по умолчанию, таймер, списание со всей гильдии, перенос журнала EPGP.")
 
 local function whole(v) return v and v >= 1 and v % 1 == 0 end
@@ -221,7 +225,7 @@ local function arrange(mode, count)
     local inner = w - 2 * PAD
     listTop = mode == "edit" and LIST_TOP or 36
     f:SetWidth(w); f:SetHeight(listTop + n * RH + 28)
-    title:SetWidth(inner - 44)
+    title:SetWidth(inner - 66)
     for i, r in ipairs(rows) do
         r:SetWidth(inner - 6)
         place(r, f, PAD, listTop + (i - 1) * RH)
@@ -346,10 +350,14 @@ f:SetScript("OnUpdate", function(_, elapsed)
     since = 0
     draw()
 end)
+-- Deaths are written down while the window is in use: open, or folded into its button.
+local function inUse()
+    A.pointsWindowShown = (f:IsShown() or ArimLootDB.epPinned == true) and true or nil
+    A.pointsWatch()
+end
 f:SetScript("OnHide", function()
     armed, shownOrder = nil, nil
-    A.pointsWindowShown = nil
-    A.pointsWatch()
+    inUse()
 end)
 function A.pointsShow()
     if not A.pointsOn() then
@@ -359,10 +367,9 @@ function A.pointsShow()
     if not f:IsShown() then
         if not A.restoreFrame(f) then A.anchorFrame(f, 300, 240) end
     end
-    A.pointsWindowShown = true
     f:Show()
+    inUse()
     A.refreshGuild()
-    A.pointsWatch()
     draw()
 end
 function A.pointsToggle()
@@ -372,8 +379,80 @@ A.pointsRefresh = function()
     if f:IsShown() then draw() end
     if A.refreshSettings then A.refreshSettings() end
 end
+
+---------------------------------------------------------------- the window's button
+-- «Свернуть» leaves a round button in place of the window, the size and the look of the buttons
+-- at the minimap. It is dragged anywhere, remembers its place and stays between sessions; a click
+-- opens the window and folds it again, a right click takes the button away. The cross of the
+-- window closes the window only.
+-- It is a child of UIParent and not of the minimap: ElvUI and its plugins collect everything
+-- that sits on the minimap into a panel of theirs and take the dragging away from it.
+local pin
+local function pinHome()
+    -- beside the lower left corner of the minimap, or on its other side when there is no room
+    local x, top = 0, 0
+    local l, r, b = Minimap and Minimap:GetLeft(), Minimap and Minimap:GetRight(), Minimap and Minimap:GetBottom()
+    if l and r and b then
+        local k = Minimap:GetEffectiveScale() / UIParent:GetEffectiveScale()
+        l, r, b = l * k, r * k, b * k
+        x = (l > 40 and l - 20 or r + 20) - UIParent:GetWidth() / 2
+        top = b + 31 - UIParent:GetHeight() / 2
+    end
+    A.anchorFrame(pin, x, top)
+end
+local function makePin()
+    pin = CreateFrame("Button", "ArimLootPointsButton", UIParent)
+    pin:Hide()
+    pin:SetWidth(31); pin:SetHeight(31)
+    pin:SetFrameStrata("MEDIUM"); pin:SetFrameLevel(8)
+    pin:SetMovable(true); pin:SetClampedToScreen(true); pin:EnableMouse(true)
+    pin:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+    local back = pin:CreateTexture(nil, "BACKGROUND")
+    back:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    back:SetWidth(25); back:SetHeight(25); back:SetPoint("CENTER", pin, "CENTER", 0, 1)
+    pin.mark = ui.mark(pin, 20, "ARTWORK")
+    pin.mark:SetPoint("CENTER", pin, "CENTER", 0, 1)
+    local border = pin:CreateTexture(nil, "OVERLAY")
+    border:SetWidth(53); border:SetHeight(53); border:SetPoint("TOPLEFT", pin, "TOPLEFT", 0, 0)
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    pin:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    A.dragHandle(pin, pin)
+    pin:HookScript("OnDragStart", function() GameTooltip:Hide() end)
+    -- the place is kept in the addon's own settings, not in the client's list of moved frames
+    pin:HookScript("OnDragStop", function(self) self:SetUserPlaced(false) end)
+    pin:SetScript("OnClick", function(_, button)
+        ui.settle()
+        GameTooltip:Hide()
+        PlaySound("igMainMenuOptionCheckBoxOn")
+        if button ~= "RightButton" then return A.pointsToggle() end
+        ArimLootDB.epPinned = nil
+        A.pointsPin()
+        A.print("Кнопка окна EP убрана. Вернуть её: значок «Свернуть» в окне EP рейда (/arim ep).")
+    end)
+    ui.tip(pin, "EP рейда", "Щелчок - открыть или свернуть окно. Перетащите кнопку, чтобы переставить. Правый щелчок - убрать кнопку.")
+end
+-- shows the button when the window is pinned and the module is on; called at login, after a reset
+-- of the settings and whenever either of the two changes
+function A.pointsPin()
+    local on = ArimLootDB.epPinned == true and A.pointsOn()
+    if on and not pin then makePin() end
+    if on and not pin:IsShown() and not A.restoreFrame(pin) then pinHome() end
+    if pin then show(pin, on) end
+    inUse()
+end
+pinDown = function()
+    local first = ArimLootDB.epPinned ~= true
+    ArimLootDB.epPinned = true
+    A.pointsPin()
+    f:Hide()
+    if first then
+        A.print("Окно EP свёрнуто в кнопку" .. (ArimLootDB.ArimLootPointsButton and "" or " у миникарты")
+            .. ". Её можно перетащить; щелчок открывает окно, правый щелчок убирает кнопку.")
+    end
+end
 A.pointsModuleChanged = function()
     if not A.pointsOn() then f:Hide() end
+    A.pointsPin()
     if A.settingsTabs then A.settingsTabs() end
 end
 
@@ -426,14 +505,14 @@ local function makeCard()
     c.line:SetPoint("TOPLEFT", c, "TOPLEFT", 52, -40)
     c.close = ui.iconButton(c, "close", 14, function() dismiss(c) end)
     c.close:SetPoint("TOPRIGHT", c, "TOPRIGHT", -6, -6)
-    c:SetScript("OnEnter", function(self)
+    ui.bindItemTip(c, function(self)
         self.hold = true
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         if self.link then GameTooltip:SetHyperlink(self.link) else GameTooltip:SetText(self.tipHead or "EP") end
         GameTooltip:AddLine("Щелчок открывает журнал, правая кнопка закрывает. Окно можно перетащить.", .82, .86, .89, true)
         GameTooltip:Show()
     end)
-    c:SetScript("OnLeave", function(self) self.hold = nil; GameTooltip:Hide() end)
+    c:HookScript("OnLeave", function(self) self.hold = nil end)
     c:SetScript("OnMouseDown", function(self) self.pressX, self.pressY = GetCursorPosition() end)
     c:SetScript("OnMouseUp", function(self, button)
         local x, y = GetCursorPosition()
@@ -511,6 +590,7 @@ local function push(d)
     active[#active + 1] = c
     restack()
     c:Show()
+    ui.refreshItemTip(c)
     if A.pointsOpt("toastSound") and not d.quiet then PlaySound(d.plus and "LOOTWINDOWCOINSOUND" or "igBackPackCoinCancel") end
     return c
 end
@@ -584,11 +664,11 @@ function A.pointsPages(api)
     local half = math.floor(CW / 2)
     local openBtn = ui.button(p, "Окно EP рейда", function() A.pointsShow() end, true)
     openBtn:SetWidth(half - 3); openBtn:SetHeight(24)
-    ui.tip(openBtn, "Список рейда с балансами", "Мёртвые сверху, у каждого кнопки штрафа и награды. Команда: /arim ep.")
+    ui.tip(openBtn, "Список рейда с балансами", "Мёртвые сверху, у каждого кнопки штрафа и награды. Окно сворачивается в кнопку у миникарты. Команда: /arim ep.")
     -- the same list a raider has as a tab: everyone in the guild with EP, the richest first
     local guildBtn = ui.button(p, "EP гильдии", function() A.showSettings(A.guildPage) end, true)
     guildBtn:SetWidth(CW - half - 3); guildBtn:SetHeight(24)
-    ui.tip(guildBtn, "EP всей гильдии", "Все, у кого есть EP, по убыванию, и поиск по нику. Тот же список, что у участников рейда во вкладке «EP гильдии».")
+    ui.tip(guildBtn, "EP всей гильдии", "Все, у кого есть EP, по убыванию, и поиск по нику. У каждого кнопки «-» и «+»: снять или начислить EP одному игроку, в рейде он или нет.")
     place(openBtn, p, 0, p.y); place(guildBtn, p, half + 3, p.y)
     p:Gap(30)
     p:Rule()
@@ -603,7 +683,7 @@ function A.pointsPages(api)
     p:Note("Суммы на кнопках в окне EP рейда.")
     local announce = ui.check(p, "Сообщать об изменениях EP в чат", function(v) A.pointsSetOpt("announce", v) end)
     p:Row(announce, 22)
-    p:Note("Игроку и рейду - в чат рейда, всей гильдии - в чат гильдии.")
+    p:Note("Рейду и игроку из рейда - в чат рейда, всей гильдии - в чат гильдии. Об игроке не из рейда в чат не пишется.", 2)
     p:Rule()
     p:Row(p:Label("Таймер: EP рейду, пока идёт рейд"), 20)
     local amountLabel, everyLabel = p:Label("Сумма"), p:Label("каждые, мин")

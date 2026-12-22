@@ -14,8 +14,56 @@ local WINDOW = 45 * DAY    -- how far back a sync reaches
 local MAX = 4000           -- hard cap on stored entries
 local SEND_CAP = 1500      -- entries one answer may carry
 local known
-local answers, asking, firstAsk = {}, 0, nil
+local answers, served, asking, firstAsk = {}, {}, 0, nil
 local burst = {}            -- live entries per giver in the last minute
+
+-- Shared with the EP journal (Points.lua): what may be taken from an addon message.
+-- A character's name as it may be shown: no colour codes, no blanks, no control bytes.
+function A.plainName(x) return type(x) == "string" and x ~= "" and #x <= 40 and not x:find("[%z\1-\32|]") end
+-- A line of text: no colour codes, no line breaks.
+function A.plainLine(x) return type(x) == "string" and not x:find("[%z\1-\31|]") end
+-- A whole number from low to high, or nil.
+function A.wholeIn(x, low, high)
+    x = tonumber(x)
+    if x and x % 1 == 0 and x >= low and x <= high then return x end
+end
+-- The saved list keeps only entries that good(e) accepts; a damaged one would break every list.
+function A.cleanLog(list, good)
+    local total, n = #list, 0
+    for i = 1, total do
+        local e = list[i]
+        if type(e) == "table" and type(e.id) == "string" and type(e.t) == "number" and type(e.by) == "string" and good(e) then
+            n = n + 1
+            list[n] = e
+        end
+    end
+    for i = total, n + 1, -1 do list[i] = nil end
+end
+-- Over the cap the oldest entry of whoever has the most goes: a flood pushes out its own lines,
+-- not other people's history.
+function A.evictOldest(list, known, max)
+    while #list > max do
+        local count, most = {}, nil
+        for _, x in ipairs(list) do
+            local who = x.from or x.by
+            count[who] = (count[who] or 0) + 1
+            if not most or count[who] > count[most] then most = who end
+        end
+        for i, x in ipairs(list) do
+            if (x.from or x.by) == most then known[table.remove(list, i).id] = nil; break end
+        end
+    end
+end
+-- Answers to sync requests. Whoever asks again and again must not keep an officer sending for
+-- ever: the next answer to the same player goes a minute after the last one, and not before that
+-- one has left the queue. Returns when to answer; nil while the last answer is still on its way
+-- (who asks listens for 90 seconds, and longer while entries keep coming).
+function A.answerDue(served, who, delay)
+    local now, free = GetTime(), served[who] or 0
+    if free - now > 75 then return end
+    return math.max(now + delay, free)
+end
+function A.answerSent(served, who, n) served[who] = GetTime() + math.max(60, n * .3) end
 
 -- Loot leaders named by the guild: a line "ArimLoot: name, name" in the guild information.
 local trusted, trustedText, trustedAt = nil, nil, 0
@@ -48,19 +96,22 @@ local function giverAllowed(name)
 end
 
 A.giverAllowed = giverAllowed
+-- the stored entries; the first call of a session drops the old and the damaged ones
 local function log()
-    if type(ArimLootDB.log) ~= "table" then ArimLootDB.log = {} end
-    return ArimLootDB.log
-end
-local function index()
+    if type(ArimLootDB.log) ~= "table" then ArimLootDB.log, known = {}, nil end
+    local list = ArimLootDB.log
     if not known then
         known = {}
-        local list, cut = log(), time() - KEEP
-        while list[1] and list[1].t < cut do table.remove(list, 1) end
+        local cut = time() - KEEP
+        A.cleanLog(list, function(e)
+            return e.t >= cut and type(e.who) == "string" and type(e.name) == "string" and type(e.color) == "string"
+                and type(e.price) == "number" and type(e.item) == "number"
+        end)
         for _, e in ipairs(list) do known[e.id] = true end
     end
-    return known
+    return list
 end
+local function index() log(); return known end
 function A.myGuild()
     if not IsInGuild() then return end
     return (GetGuildInfo("player"))
@@ -74,7 +125,7 @@ local function insert(e)
     while pos > 1 and list[pos - 1].t > e.t do pos = pos - 1 end
     table.insert(list, pos, e)
     known[e.id] = true
-    while #list > MAX do known[table.remove(list, 1).id] = nil end
+    A.evictOldest(list, known, MAX)
     if A.journalChanged then A.journalChanged() end
     if A.journalNews then A.journalNews(e) end
     return true
@@ -177,14 +228,15 @@ end
 -- R came with 3.2.3; a client that does not know a code reads it as U, as before
 local autos = {A=true, N=true, F=true, U=true, R=true}
 local function unpackEntry(v)
-    local t, price, item = tonumber(v[3]), tonumber(v[6]), tonumber(v[10])
-    if not (v[2] and t and v[4] and v[5] and price and item and v[11] and v[12]) then return end
-    if #v[2] > 60 or t < 1200000000 or price < 0 or price > A.limit or not v[11]:match("^%x%x%x%x%x%x$") then return end
-    if v[4] == "" or v[5] == "" or v[12] == "" or v[12]:find("|", 1, true) then return end
-    local e = {id=v[2], t=t, who=v[4], by=v[5], price=price, src=v[7] == "S" and "S" or "B", ep=tonumber(v[8]),
-        auto=autos[v[9]] and v[9] or "U", item=item, color=v[11]:lower(), name=v[12]}
-    local roll = tonumber(v[13])
-    if roll and roll >= 1 and roll <= 100 then e.roll = roll end
+    local t, price, item = A.wholeIn(v[3], 1200000000, 4e9), A.wholeIn(v[6], 0, A.limit), A.wholeIn(v[10], 1, 1e7)
+    if not (v[2] and t and price and item and v[11] and v[12]) then return end
+    if #v[2] > 60 or not v[11]:match("^%x%x%x%x%x%x$") then return end
+    if not A.plainName(v[4]) or not A.plainName(v[5]) or v[12] == "" or not A.plainLine(v[12]) then return end
+    -- an entry's id starts with its author's name: nobody can take somebody else's id beforehand
+    -- and so keep the real entry out
+    if v[2]:sub(1, #v[5] + 1) ~= v[5] .. "-" or not A.plainLine(v[2]) then return end
+    local e = {id=v[2], t=t, who=v[4], by=v[5], price=price, src=v[7] == "S" and "S" or "B", ep=A.wholeIn(v[8], 0, A.limit),
+        auto=autos[v[9]] and v[9] or "U", item=item, color=v[11]:lower(), name=v[12], roll=A.wholeIn(v[13], 1, 100)}
     local kind = v[14] or ""
     local slot, mat = kind:sub(1, 1), kind:sub(2, 2)
     if slot:match("^[a-oz]$") then e.slot = slot; e.mat = mat:match("^[CLMP]$") or "-" end
@@ -305,7 +357,11 @@ function A.journalMessage(msg, channel, sender)
         for i = #list, 1, -1 do
             if list[i].t <= since then break end
             if list[i].guild == guild and list[i].by == me then
-                answers[sender] = {at=GetTime() + 1 + math.random() * 4, since=since}
+                -- asked again before the answer: one answer for both, at its time, for the longer period
+                local a, at = answers[sender], nil
+                if a then a.since = math.min(a.since, since); return end
+                at = A.answerDue(served, sender, 1 + math.random() * 4)
+                if at then answers[sender] = {at=at, since=since} end
                 return
             end
         end
@@ -330,6 +386,7 @@ function A.journalTick()
                     if e.guild == guild and e.by == me then A.sendRaw(pack(e), "WHISPER", who); sent = sent + 1 end
                 end
             end
+            A.answerSent(served, who, sent)
         end
     end
 end

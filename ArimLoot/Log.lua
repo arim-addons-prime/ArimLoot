@@ -64,33 +64,29 @@ end
 
 -- Our link sits on top of whatever handler is installed (the game's own, BugGrabber, ...)
 -- and always passes the error on, so the player sees it exactly as before.
+-- It passes it on with a tail call: that way the link is gone from the stack by the time the next
+-- handler looks at it. Up to 3.4 it stayed there, and the game's error window named
+-- ArimLoot\Log.lua first in every error of any addon: the window shows the stack from the fourth
+-- level up, and with ElvUI's hook on the window the fourth level was our link.
 -- If another addon puts its handler on top of ours and we go on top of it again, one error
--- passes through two of our links, one inside the other: only the outer one records it.
--- The depth is forgotten with every new frame, so a handler that fails below us cannot
--- switch the recording off for good.
-local mine
-local depth, frame = 0, nil
+-- passes through two of our links: only the one put there last records it.
+local links, active = {}, nil
 local hooked                -- is our link really in the chain? (BugGrabber lets nobody else in)
 local function watch()
     if type(geterrorhandler) ~= "function" or type(seterrorhandler) ~= "function" then return end
-    local current = geterrorhandler()
-    if current == mine and mine then hooked = true; return end
-    local previous = current
-    mine = function(msg, ...)
-        local now = GetTime and GetTime() or 0
-        if now ~= frame then frame, depth = now, 0 end
-        depth = depth + 1
-        if depth == 1 then
-            local stack = type(debugstack) == "function" and debugstack(2, 14, 0) or nil
-            pcall(seen, msg, stack)
+    local previous = geterrorhandler()
+    if previous and links[previous] then active, hooked = previous, true; return end
+    local link
+    link = function(msg, ...)
+        if link == active then
+            pcall(seen, msg, type(debugstack) == "function" and debugstack(2, 14, 0) or nil)
         end
-        if not previous then depth = depth - 1; return end
-        local result = previous(msg, ...)
-        depth = depth - 1
-        return result
+        if previous then return previous(msg, ...) end
     end
-    seterrorhandler(mine)
-    hooked = geterrorhandler() == mine
+    links[link] = true
+    seterrorhandler(link)
+    hooked = geterrorhandler() == link
+    if hooked then active = link end
 end
 watch()
 

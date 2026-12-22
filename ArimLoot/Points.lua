@@ -36,7 +36,8 @@ local function db()
     if type(d) ~= "table" then d = {}; ArimLootDB.points = d end
     return d
 end
-local defaults = {give = 500, take = 500, announce = true, timerAmount = 100, timerMinutes = 10, toast = true, toastSound = true}
+-- one: the sum of the «-» and «+» in the list of the guild (Settings.lua, «EP гильдии»)
+local defaults = {give = 500, take = 500, one = 500, announce = true, timerAmount = 100, timerMinutes = 10, toast = true, toastSound = true}
 function A.pointsOpt(key)
     local v, d = db()[key], defaults[key]
     if type(d) == "number" then
@@ -121,20 +122,19 @@ end
 -- changed), sum (EP added or taken in all), ep (P: the balance after), state ("A" done, "U" sent
 -- but not confirmed), names (R: who was touched), undo, imp (brought in from EPGP's log).
 local known
+-- the stored entries; the first call of a session drops the old and the damaged ones
 local function log()
     local d = db()
-    if type(d.log) ~= "table" then d.log = {} end
-    return d.log
-end
-local function index()
+    if type(d.log) ~= "table" then d.log, known = {}, nil end
     if not known then
         known = {}
-        local list, cut = log(), time() - KEEP
-        while list[1] and (type(list[1]) ~= "table" or (tonumber(list[1].t) or 0) < cut) do table.remove(list, 1) end
-        for _, e in ipairs(list) do known[e.id] = e end
+        local cut = time() - KEEP
+        A.cleanLog(d.log, function(e) return e.t >= cut and (e.scope == "R" or e.scope == "G" or (e.scope == "P" and type(e.who) == "string")) end)
+        for _, e in ipairs(d.log) do known[e.id] = e end
     end
-    return known
+    return d.log
 end
+local function index() log(); return known end
 local function insert(e)
     if index()[e.id] then return end
     if e.t < time() - KEEP or e.t > time() + 3600 then return end
@@ -143,21 +143,7 @@ local function insert(e)
     while pos > 1 and list[pos - 1].t > e.t do pos = pos - 1 end
     table.insert(list, pos, e)
     known[e.id] = e
-    -- over the cap: the oldest entry of whoever has the most goes, so nobody's flood can push
-    -- other people's entries out
-    while #list > MAX do
-        local count, most, mostN = {}, nil, 0
-        for _, x in ipairs(list) do
-            local who = x.from or x.by
-            count[who] = (count[who] or 0) + 1
-            if count[who] > mostN then most, mostN = who, count[who] end
-        end
-        local victim = 1
-        for i, x in ipairs(list) do
-            if (x.from or x.by) == most then victim = i; break end
-        end
-        known[table.remove(list, victim).id] = nil
-    end
+    A.evictOldest(list, known, MAX)
     if A.pointsLogChanged then A.pointsLogChanged() end
     if A.pointsNews then A.pointsNews(e) end
     return true
@@ -205,12 +191,7 @@ local function send(e, channel, to)
     for k, piece in ipairs(nameChunks(e)) do A.sendRaw("XN\t" .. e.id .. "\t" .. k .. "\t" .. piece, channel, to) end
 end
 local states = {A = true, U = true}
--- a character's name as it may be shown: no colour codes, no blanks, no control bytes
-local function plainName(x) return type(x) == "string" and x ~= "" and #x <= 40 and not x:find("[%z\1-\32|]") end
-local function count(x, low, high)
-    x = tonumber(x)
-    if x and x % 1 == 0 and x >= low and x <= high then return x end
-end
+local plainName, count = A.plainName, A.wholeIn        -- Journal.lua
 local function unpackEntry(v)
     local id, scope = v[2], v[3]
     if not id or #id > 60 or not (scope == "P" or scope == "R" or scope == "G") then return end
@@ -221,7 +202,7 @@ local function unpackEntry(v)
     if amount and (amount % 1 ~= 0 or math.abs(amount) > LIMIT) then return end
     if pct and (pct % 1 ~= 0 or math.abs(pct) > 100) then return end
     local reason = v[14] or ""
-    if reason:find("|", 1, true) or #reason > REASON + 8 then return end
+    if not A.plainLine(reason) or #reason > REASON + 8 then return end
     local flags = v[11] or ""
     local n, sum = count(v[8], 0, 100000), count(v[9], -4e12, 4e12)
     if not n or not sum then return end
@@ -257,7 +238,7 @@ local function importerAllowed(name)
     return guildRank(name) == 0
 end
 
-local answers, asking, firstAsk = {}, 0, nil
+local answers, served, asking, firstAsk = {}, {}, 0, nil
 local burst = {}
 -- XQ since imported name=count name=count ... : the request says how many entries of each author
 -- (and how many imported ones) the asker already holds since that time. An author answers only
@@ -276,8 +257,16 @@ function A.pointsRequest(days)
         end
     end
     local msg = "XQ\t" .. since .. "\t" .. imp
-    for name, n in pairs(counts) do
-        local piece = "\t" .. name .. "=" .. n
+    -- Not every author may fit into the message, and one who is not named sends all he has. So
+    -- those with the most entries are named first.
+    local authors = {}
+    for name in pairs(counts) do authors[#authors + 1] = name end
+    table.sort(authors, function(a, b)
+        if counts[a] ~= counts[b] then return counts[a] > counts[b] end
+        return a < b
+    end)
+    for _, name in ipairs(authors) do
+        local piece = "\t" .. name .. "=" .. counts[name]
         if #msg + #piece <= A.maxMessage then msg = msg .. piece end
     end
     asking = GetTime() + 90
@@ -308,7 +297,7 @@ function A.pointsMessage(msg, channel, sender)
     elseif op == "XN" then
         local e = v[2] and index()[v[2]]
         local k = tonumber(v[3])
-        if not e or e.from ~= sender or e.scope ~= "R" or not k or k < 1 or k > 12 or k % 1 ~= 0 or not v[4] or v[4]:find("|", 1, true) then return end
+        if not e or e.from ~= sender or e.scope ~= "R" or not k or k < 1 or k > 12 or k % 1 ~= 0 or not A.plainLine(v[4]) then return end
         if type(e.parts) ~= "table" then e.parts = {} end
         if e.parts[k] then return end
         e.parts[k] = v[4]
@@ -336,7 +325,14 @@ function A.pointsMessage(msg, channel, sender)
             end
         end
         if own > theirs or imp > theirImp then
-            answers[sender] = {at = GetTime() + 2 + math.random() * 5, since = since, own = own > theirs, imp = imp > theirImp}
+            -- asked again before the answer: one answer for both, at its time (Journal.lua, answerDue)
+            local a = answers[sender]
+            if a then
+                a.since, a.own, a.imp = math.min(a.since, since), a.own or own > theirs, a.imp or imp > theirImp
+            else
+                local at = A.answerDue(served, sender, 2 + math.random() * 5)
+                if at then answers[sender] = {at = at, since = since, own = own > theirs, imp = imp > theirImp} end
+            end
         end
     end
 end
@@ -360,6 +356,7 @@ local function syncTick()
                     end
                 end
             end
+            A.answerSent(served, who, sent)
         end
     end
 end
@@ -387,7 +384,7 @@ function A.pointsLogList(f)
     for i = #list, 1, -1 do
         local e = list[i]
         if e.t < since then break end
-        local ok = type(e) == "table" and e.guild == guild and trusted(e)
+        local ok = e.guild == guild and trusted(e)
         if ok and f.kind == "plus" then ok = (e.sum or 0) > 0 end
         if ok and f.kind == "minus" then ok = (e.sum or 0) < 0 end
         if ok and f.mine then
@@ -437,6 +434,13 @@ local function groupNames()
     return out
 end
 A.pointsGroup = groupNames
+-- is this main in my group, on whichever of the characters
+local function inMyGroup(main)
+    for _, name in ipairs(groupNames()) do
+        if name == main or A.mainOf(name) == main then return true end
+    end
+    return false
+end
 
 -- op: scope "P" (who), "R" (the raid or the party), "G" (the whole guild);
 --     amount (a whole number with a sign) or pct (a whole percent of every balance, with a sign);
@@ -657,7 +661,10 @@ local function finish(job, code, why, cut)
     if code == "A" then
         -- chat hears of a whole change only, and not of one finished long after it was asked for
         if A.pointsOpt("announce") and not cut and time() - (tonumber(job.at) or time()) <= NEWS then
+            -- a change of one player is said to the raid only if that player, on this or another
+            -- character, is in it: the raid does not need to hear of anyone else's EP
             local channel = job.scope == "G" and "GUILD" or A.groupChannel()
+            if job.scope == "P" and not inMyGroup(first.who) then channel = nil end
             -- for one player: what was written (e), not what was asked (job); for many: «всему»
             -- only when nobody was left out
             local whom = job.scope == "R" and (lost > 0 and "рейду" or "всему рейду") or job.scope == "G" and (lost > 0 and "гильдии" or "всей гильдии") or e.who
@@ -769,6 +776,24 @@ function A.pointsBusy()
         if type(j) == "table" and j.kind == "P" then return true end
     end
     return false
+end
+-- What is asked for and not yet in the notes: {[main] = sum}. For the changes of one player.
+function A.pointsPending()
+    local list, out = type(ArimLootDB) == "table" and ArimLootDB.charges, {}
+    if type(list) ~= "table" then return out end
+    local function add(name, d)
+        if type(name) ~= "string" or type(d) ~= "number" then return end
+        name = A.mainOf(name)
+        out[name] = (out[name] or 0) + d
+    end
+    for _, j in ipairs(list) do
+        if type(j) == "table" and j.kind == "P" and j.scope == "P" then
+            if type(j.list) == "table" then
+                for _, it in ipairs(j.list) do if type(it) == "table" then add(it.who, it.d) end end
+            else add(j.name, j.amount) end
+        end
+    end
+    return out
 end
 function A.pointsUndo()
     local op = lastOp

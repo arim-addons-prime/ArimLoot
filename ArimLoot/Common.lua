@@ -185,6 +185,12 @@ function A.groupChannel()
     if GetNumRaidMembers()>0 then return "RAID" end
     if GetNumPartyMembers()>0 then return "PARTY" end
 end
+-- Where the outcome of a lot is told: the guild's chat, unless the looter chose the raid's or is
+-- in no guild. The call to bid is not asked about: it always goes to the raid.
+function A.lootChannel()
+    if ArimLootDB.lootChat~="RAID" and IsInGuild() then return "GUILD" end
+    return A.groupChannel()
+end
 
 local members,raidCount,partyCount={},-1,-1
 function A.refreshGroup()
@@ -446,6 +452,8 @@ end
 
 function A.note(s)
     A.hint = s
+    -- the window is hidden with the cross: what the game answered to a give must not be lost with it
+    if s and A.s and A.s.dismissed and A.host() then A.print(s) end
     if A.draw then A.draw() end
 end
 

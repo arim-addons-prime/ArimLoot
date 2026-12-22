@@ -1,5 +1,5 @@
 local _, A = ...
-local out, bulk, inbound = {}, {}, nil
+local out, live, bulk, inbound = {}, {}, {}, nil
 -- the client limit covers prefix, separator and text together
 A.maxMessage = 254 - #A.prefix - 1
 local function emit(to, ...)
@@ -15,21 +15,24 @@ local function emit(to, ...)
     end
 end
 A.emit = emit
--- journal traffic: any channel, same throttle
--- journal traffic: lowest priority, so a long sync never delays a live lot
+-- journal traffic: any channel, same throttle, the lowest priority: a long sync never delays a
+-- live lot. A line for the whole guild or raid (something has just happened) goes before the
+-- whispers, which are answers to a sync: there may be a thousand of those. ChatThrottleLib takes
+-- the receivers of one priority in turn by itself.
 function A.sendRaw(msg, channel, to)
     if #msg > A.maxMessage then return end
     if ChatThrottleLib then
         ChatThrottleLib:SendAddonMessage("BULK", A.prefix, msg, channel, to)
     else
-        bulk[#bulk+1] = {msg, channel, to}
+        local q = channel == "WHISPER" and bulk or live
+        q[#q+1] = {msg, channel, to}
     end
 end
 local credit = 0
 function A.flush(dt)
     credit = math.min(700, credit+dt*650)
     while true do
-        local q = out[1] and out or bulk
+        local q = out[1] and out or live[1] and live or bulk
         if not q[1] or credit < #q[1][1]+40 then break end
         local p = table.remove(q, 1)
         credit = credit-#p[1]-40
@@ -45,6 +48,40 @@ function A.canCloseLot()
     return A.s and ((A.s.localControls and A.manager()) or A.host())
 end
 local closed,history={},{}
+-- X is a personal decision, independent of END and of the short replay history.
+-- SavedVariables are shared across characters. A new draw of the same item has a new id.
+-- The mark is the time it was made (3.3.0 kept a plain «true»): no lot lives for days, so the
+-- old marks go at login.
+local DISMISS_KEEP = 3 * 86400
+function A.dismissedLoaded()
+    local keys, now = ArimLootDB.dismissedLots, time()
+    if type(keys) ~= "table" then ArimLootDB.dismissedLots = nil; return end
+    for key, at in pairs(keys) do
+        if type(at) ~= "number" then keys[key] = now
+        elseif now - at > DISMISS_KEEP then keys[key] = nil end
+    end
+end
+local function dismissedKey(owner,id)
+    return table.concat({GetRealmName() or "",A.me(),owner,id},"\t")
+end
+local function dismissed(owner,id)
+    local keys=ArimLootDB.dismissedLots
+    return type(keys)=="table" and keys[dismissedKey(owner,id)] or nil
+end
+function A.dismissSession()
+    local s=A.s
+    if not s then return end
+    if s.localControls then return A.close() end
+    if type(ArimLootDB.dismissedLots)~="table" then ArimLootDB.dismissedLots={} end
+    ArimLootDB.dismissedLots[dismissedKey(s.owner,s.id)]=time()
+    s.dismissed=true
+    A.confirm,A.selected=nil,nil
+    A.hideSession()
+    if A.host() then
+        A.print(s.phase=="OPEN" and "Лот скрыт только у вас. Чтобы отменить его для рейда, введите /arim cancel."
+            or "Лот скрыт только у вас, выдача продолжается. Если игра не отдаст предмет, отменить лот для рейда можно командой /arim cancel.")
+    end
+end
 local function retire(s)
     if not s or s.localControls then return end
     local key=s.owner.."\t"..s.id
@@ -58,14 +95,17 @@ function A.openRound(id, link, owner, slot, localControls, bag, rules, remaining
     rules=rules or A.settings()
     A.waitingItem = nil
     A.s = {id=id, link=link, owner=owner, slot=slot, epoch=A.epoch, localControls=localControls, bag=bag,
+        dismissed=not localControls and dismissed(owner,id) or nil,
         step=rules.step,seconds=rules.seconds,mode=rules.mode or "RE",epLock=rules.epLock,proto=owner==A.me() and 4 or rules.proto,seen={},rollUntil=GetTime()+(remaining or rules.seconds),
-        rows={}, bidSerial=0, phase="OPEN", desired=0, estimates={}, queries={}, beat=GetTime()}
+        rows={}, bidSerial=0, phase="OPEN", desired=0, estimates={}, queries={}, synced={}, beat=GetTime()}
     A.hint, A.selected, A.confirm = nil, nil, nil
     if not (localControls and localControls.preview) then
         A.trace("Лот открыт: "..A.plainLink(link)..(localControls and " (тестовый)" or (", ведёт "..tostring(owner)..(bag and ", из сумок" or "")))
             ..", порядок "..tostring(A.s.mode)..", таймер "..tostring(A.s.seconds)..", шаг "..tostring(A.s.step)..(A.s.epLock and ", ставка закрывает ролл" or ""))
     end
     if not localControls and A.raidRollLotOpened then A.raidRollLotOpened(link) end
+    -- Keep processing the round (including picks and awards) without replaying any UI or alerts.
+    if A.s.dismissed then return A.hideSession() end
     if A.wishLotOpened then A.wishLotOpened(A.s) end
     A.showSession()
 end
@@ -133,7 +173,7 @@ local function publishRound(link,slot,announce,bag,rules)
     emit(nil,bag and "BAGOPEN" or "OPEN",id,link,"OPEN",showNotice and "NOTICE" or nil)
     if channel then
         SendChatMessage(A.publicPrefix..link,channel)
-        if showNotice then screenNotice(link) end
+        if showNotice and not A.s.dismissed then screenNotice(link) end
     end
     A.refreshGuild()
     A.requestBalance()
@@ -428,7 +468,12 @@ inbound = function(msg, sender)
         return
     end
     if op == "SYNC" then
-        if A.host() then snapshot(sender) elseif id and A.canHostBag(A.me()) then emit(sender,"IDLE",id) end
+        if A.host() then
+            -- one snapshot in three seconds for a player: a stream of requests must not fill the queue
+            -- that carries the bids (a client that has missed something asks again with the next BEAT)
+            local now=GetTime()
+            if now-(s.synced[sender] or -10)>=3 then s.synced[sender]=now; snapshot(sender) end
+        elseif id and A.canHostBag(A.me()) then emit(sender,"IDLE",id) end
         return
     end
     if op == "IDLE" then
@@ -437,6 +482,8 @@ inbound = function(msg, sender)
     end
     if (op=="OPEN" or op=="BAGOPEN") and A.authorizedOwner(sender,op=="BAGOPEN") and id and A.itemLink(v[3]) then
         if closed[sender.."\t"..id] then return end
+        -- A late snapshot of a dismissed round must not replace a newer one.
+        if s and (s.id~=id or s.owner~=sender) and dismissed(sender,id) then return end
         local rules=incomingRules[sender]
         if not rules or rules.id~=id then emit(sender,"SYNC"); return end
         if s and not s.localControls and s.owner~=sender then
@@ -447,7 +494,7 @@ inbound = function(msg, sender)
         if not s or s.id ~= id or s.owner ~= sender then
             A.openRound(id,v[3],sender,nil,nil,op=="BAGOPEN",rules,math.max(0,rules.untilTime-GetTime()))
             A.s.phase = v[4] == "OPEN" and "OPEN" or "BUSY"
-            if v[5]=="NOTICE" and A.s.phase=="OPEN" then screenNotice(v[3]) end
+            if v[5]=="NOTICE" and A.s.phase=="OPEN" and not A.s.dismissed then screenNotice(v[3]) end
             A.requestBalance()
         else
             s.rollUntil=math.min(s.rollUntil,rules.untilTime)

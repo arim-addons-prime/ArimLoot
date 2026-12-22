@@ -94,7 +94,7 @@ local FORCE = 8             -- seconds in which a second click gives in spite of
 local function record(p, status, pending)
     ArimLootDB.last = {who=p.who, link=p.link, price=p.price, status=status, at=time(),pending=pending,jid=p.jid}
 end
--- the line for the raid: who gets what, for how much
+-- the line for the guild or the raid: who gets what, for how much
 local function announce(p, suffix)
     local index = (ArimLootDB.phrase or 0) % #phrases + 1
     ArimLootDB.phrase = index
@@ -109,7 +109,7 @@ local function announce(p, suffix)
         local itemID = p.link:match("|Hitem:(%d+)")
         msg = msg:gsub("|c%x%x%x%x%x%x%x%x|Hitem:[^|]+|h%[[^|]+%]|h|r", "предмет #"..(itemID or "?"), 1)
     end
-    local channel=A.groupChannel()
+    local channel=A.lootChannel()
     if channel then SendChatMessage(msg,channel) end
 end
 -- EP was not taken, or it is not known whether it was: the master looter must not miss it.
@@ -279,9 +279,9 @@ local function chargeDone(job, code, status, reason)
             .." за "..job.link..". Осталось "..A.money(job.epAfter).." EP.")
     else
         alarm(job, status, code == "U" and ("списание EP с "..job.who.." не подтверждено") or nil)
-        -- the raid was told the price a moment ago: say that it was not taken
+        -- the price was told a moment ago: say in the same chat that it was not taken
         -- (no reason given: the hand-out is old news or nothing certain can be said)
-        local channel = code == "N" and reason and A.groupChannel()
+        local channel = code == "N" and reason and A.lootChannel()
         if channel then
             local msg = A.publicPrefix.."EP с "..job.who.." за "..job.link.." не списано: "..reason
             if #msg > 255 then msg = A.publicPrefix.."EP с "..job.who.." за "..plain(job.link).." не списано: "..reason end

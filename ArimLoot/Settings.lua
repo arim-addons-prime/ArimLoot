@@ -334,6 +334,22 @@ if A.epgpCharge then
     rules:Row(epgpCheck, 21)
     epgpNote = rules:Note("", 2)
 end
+do
+    rules:Rule()
+    rules:Row(rules:Label("Кому ушла вещь, писать"), 18)
+    local half = math.floor((CW - 2) / 2)
+    local chat = ui.segments(rules, {
+        {"GUILD", "В чат гильдии", half, "В чат гильдии", "Вся гильдия увидит «Воин получает [вещь] за 500 EP». Если вы не в гильдии, сообщение идёт в чат рейда."},
+        {"RAID", "В чат рейда", half, "В чат рейда", "Сообщение о выдаче увидят только те, кто в рейде или группе."},
+    }, function(v) ArimLootDB.lootChat = v == "RAID" and v or nil; refresh() end)
+    rules:Row(chat, 25)
+    local note = rules:Note("", 2)
+    refreshers[#refreshers+1] = function()
+        chat:Set(ArimLootDB.lootChat == "RAID" and "RAID" or "GUILD")
+        note:SetText(ArimLootDB.lootChat ~= "RAID" and not IsInGuild() and "Вы не в гильдии: пока сообщения идут в чат рейда."
+            or "Объявление о розыгрыше всегда идёт в рейд: его должны видеть все, кто может участвовать.")
+    end
+end
 refreshers[#refreshers+1] = function(t)
     local r = A.settings()
     local timerOn = ArimLootDB.timerOff ~= true
@@ -604,7 +620,7 @@ local function jBuild()
 end
 local function jScroll(_, delta)
     local n = math.max(0, math.min(#jList - JROWS, jOffset - delta))
-    if n ~= jOffset then jOffset = n; GameTooltip:Hide(); refresh() end
+    if n ~= jOffset then jOffset = n; refresh() end
 end
 local function jTip(self)
     local e = self.entry
@@ -627,7 +643,9 @@ local function jTip(self)
         if e.imp then row("Источник", "перенесено из журнала EPGP") end
         if e.names and e.names ~= "" then GameTooltip:AddLine((e.names:gsub(" ", ", ")), .82, .86, .89, true) end
     else
-        GameTooltip:SetText("|cff" .. e.color .. e.name .. "|r")
+        GameTooltip:SetHyperlink(A.journalLink(e))
+        if GameTooltip:NumLines() == 0 then GameTooltip:AddLine("|cff" .. e.color .. e.name .. "|r") end
+        GameTooltip:AddLine(" ")
         row("Получил", "|cff" .. classHex(A.journalClass(e, "whoClass"), {c={ink="ffffff"}}) .. e.who .. "|r")
         row("Выдал", "|cff" .. classHex(A.journalClass(e, "byClass"), {c={ink="ffffff"}}) .. e.by .. "|r")
         row("Когда", date("%d.%m.%Y %H:%M", e.t))
@@ -637,7 +655,7 @@ local function jTip(self)
         row("Списание", autoText[e.auto] or "?")
         row("EP после выдачи", e.ep and A.money(e.ep) or "неизвестно")
         if e.guild and e.guild ~= "" then row("Гильдия", e.guild) end
-        GameTooltip:AddLine("Shift-щелчок вставляет предмет в чат.", .6, .6, .6)
+        GameTooltip:AddLine("Shift — сравнить, Shift + щелчок — ссылка в чат.", .6, .6, .6, true)
     end
     GameTooltip:Show()
 end
@@ -665,8 +683,7 @@ for i = 1, JROWS do
     b.meta = ui.line(b, "small", CW - 43)
     b.meta:SetPoint("TOPLEFT", b, "TOPLEFT", 33, -16)
     b:EnableMouseWheel(true); b:SetScript("OnMouseWheel", jScroll)
-    b:SetScript("OnEnter", jTip)
-    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    ui.bindItemTip(b, jTip)
     b:SetScript("OnClick", function(self)
         local e = self.entry
         if e and not e.scope and HandleModifiedItemClick then HandleModifiedItemClick(A.journalLink(e)) end
@@ -707,8 +724,10 @@ refreshers[#refreshers+1] = function(t)
     local dim = "|cff" .. t.c.dim
     for i, b in ipairs(jRows) do
         local e = jList[i + jOffset]
+        local previous = b.entry
         b.entry = e
         show(b, e)
+        if e and e ~= previous then ui.refreshItemTip(b) end
         if e and e.scope then
             -- an award or a deduction of EP
             local plus = (e.sum or 0) >= 0
@@ -809,7 +828,7 @@ local wEmpty = ui.text(wish, "small")
 wEmpty:SetWidth(CW - 12); wEmpty:SetJustifyH("LEFT")
 local function wScroll(_, delta)
     local n = math.max(0, math.min(wN - MAXROWS, wOffset - delta))
-    if n ~= wOffset then wOffset = n; GameTooltip:Hide(); refresh() end
+    if n ~= wOffset then wOffset = n; refresh() end
 end
 -- rows are made the first time the tab opens: nobody pays for them otherwise
 local function buildRows()
@@ -846,7 +865,7 @@ local function buildRows()
         end)
         b.star:SetPoint("RIGHT", b, "RIGHT", -4, 0)
         b:EnableMouseWheel(true); b:SetScript("OnMouseWheel", wScroll)
-        b:SetScript("OnEnter", function(self)
+        ui.bindItemTip(b, function(self)
             local e, id = self.entry, self.id
             if not (e or id) then return end
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -856,11 +875,10 @@ local function buildRows()
                 GameTooltip:AddLine("Добавлено по названию: подсветится любая вещь с таким именем.", .82, .86, .89, true)
             end
             if e and e.seenN then GameTooltip:AddLine("Выпадала при вас: " .. e.seenN .. ", последний раз " .. date("%d.%m %H:%M", e.seen), .82, .86, .89) end
-            GameTooltip:AddLine("Shift-щелчок - ссылка в чат, Ctrl - примерить.", .6, .6, .6)
+            if id then GameTooltip:AddLine("Shift — сравнить, Shift + щелчок — ссылка в чат, Ctrl + щелчок — примерить.", .6, .6, .6, true) end
             GameTooltip:AddLine("Звезда справа убирает из списка. Добавить - звездочкой в Arim Armory.", .6, .6, .6)
             GameTooltip:Show()
         end)
-        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
         b:SetScript("OnClick", function(self)
             local link = self.id and A.wishLink(self.id, self.name)
             if link and (IsShiftKeyDown() or IsControlKeyDown()) and HandleModifiedItemClick then return HandleModifiedItemClick(link) end
@@ -1027,6 +1045,7 @@ refreshers[#refreshers + 1] = function(t)
         local n = i + wOffset
         local on = n <= wN
         show(b, on)
+        local previous, previousId = b.entry, b.id
         b.entry, b.id, b.name = nil, nil, nil
         if on then
             place(b, wish, 0, LIST_Y + (i - 1) * WH)
@@ -1041,6 +1060,7 @@ refreshers[#refreshers + 1] = function(t)
             elseif e.got then meta = meta .. dim .. ",|r |cff" .. t.c.good .. "получено " .. date("%d.%m", e.got) .. "|r"
             elseif e.seenN then meta = meta .. dim .. ", выпадала: " .. e.seenN .. "|r" end
             b.entry, b.id, b.name = e, id, name
+            if e ~= previous or id ~= previousId then ui.refreshItemTip(b) end
             local cr, cg, cb = A.rgb(A.qualityHex[q or 4] or "a335ee")
             b.icon:SetTexture(id and GetItemIcon(id) or "Interface\\Icons\\INV_Misc_QuestionMark")
             b.rim:SetVertexColor(cr, cg, cb, 1)
@@ -1078,6 +1098,9 @@ end
 -- For a raider: everyone who has EP, the richest first, and a search by name. (Whoever runs the
 -- raid has the page «EP» in this place.) An alt is not a row of its own - its EP are the main's -
 -- but a search for the alt's name finds the main. The search also finds those with no EP yet.
+-- Whoever runs the raid and may write officer notes also gives and takes EP here (3.4.0): one sum
+-- and one reason above the list, «-» and «+» in every row, one click each, like in the raid's
+-- window. All of it goes through A.pointsChange: the queue, the journal, the toast, the undo.
 do
 -- whoever runs the raid has no tab for it, but opens it with a button on the page «EP»
 local guild = newPage("EP гильдии", nil, function() return A.role() == "leader" end,
@@ -1089,6 +1112,63 @@ local gAll, gList, gOffset, gText, gBuilt, gDirty, gWith = {}, {}, 0, "", -100, 
 local gSearch = ui.search(guild, CW, "Поиск по нику", function(text) gText = text; gOffset = 0; refresh() end)
 guild:Row(gSearch, 26)
 local GLIST_Y = guild.y
+-- the fields and buttons of a change; nil in the edition without the EP module
+local pay = A.pointsChange and {on = false} or nil
+if pay then
+    pay.label = guild:Label("Сумма"); pay.label:SetWidth(42)
+    place(pay.label, guild, 0, GLIST_Y + 3)
+    pay.sum = ui.edit(guild, 72, 7, function(v)
+        if v and v >= 1 and v % 1 == 0 then A.pointsSetOpt("one", v); return v end
+    end)
+    pay.sum.range = "целое число от 1"
+    place(pay.sum, guild, 44, GLIST_Y)
+    pay.reason = ui.input(guild, CW - 122, "Причина (необязательно)", 40)
+    place(pay.reason, guild, 122, GLIST_Y)
+    pay.why = ui.text(guild, "small")               -- why there are no buttons
+    pay.why:SetWidth(CW); pay.why:SetJustifyH("LEFT")
+    place(pay.why, guild, 0, GLIST_Y + 1)
+    pay.undo = ui.button(guild, "Отменить", function()
+        local ok, err = A.pointsUndo()
+        if not ok then A.print(err) end
+    end)
+    pay.undo:SetWidth(84); pay.undo:SetHeight(20)
+    pay.state = ui.line(guild, "small", CW - 92)
+    -- a reason typed for one player must not stick to somebody else's change the next day
+    s.leaving[#s.leaving + 1] = function() pay.reason:Set("") end
+end
+-- While the cursor is over the page the rows keep their places. A change moves its player up or
+-- down the list, and the next click would meet somebody else there.
+local function gHeld() return pay and pay.on and guild.IsMouseOver and guild:IsMouseOver() end
+-- A row is reused for whoever stands at its place: the change goes to the player the button showed
+-- when it was pressed, and if another one stands there by the release, to nobody.
+local function gPressed(self)
+    local e = self:GetParent().entry
+    self.pressedFor = e and e.name
+end
+local function gChange(self)
+    local e, was = self:GetParent().entry, self.pressedFor
+    self.pressedFor = nil
+    if not e or not pay.on then return end
+    if was and was ~= e.name then
+        return A.print("Список сдвинулся под курсором: кнопка была нажата у " .. was .. ", а отпущена у " .. e.name .. ". EP не тронуты, нажмите ещё раз.")
+    end
+    local sum = A.pointsOpt("one")
+    local ok, err = A.pointsChange({scope = "P", who = e.name, amount = self.minus and -sum or sum, reason = pay.reason:GetText() or ""})
+    if not ok then A.print(err) end
+end
+local function gPayTip(self)
+    local e = self:GetParent().entry
+    if not e or not self.on then return end
+    local sum = A.pointsOpt("one")
+    local after = math.max(0, e.ep + (e.wait or 0)) + (self.minus and -sum or sum)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText((self.minus and "Списать " or "Начислить ") .. A.money(sum) .. " EP: " .. e.name)
+    GameTooltip:AddLine("Станет " .. A.money(math.max(0, after)) .. " EP." .. (after < 0 and " На балансе меньше этой суммы, спишется всё." or ""), 1, 1, 1, true)
+    if e.alts then GameTooltip:AddLine("EP общие с альтами: " .. table.concat(e.alts, ", ") .. ".", .82, .86, .89, true) end
+    local why = pay.reason:GetText() or ""
+    GameTooltip:AddLine(why ~= "" and ("Причина: " .. why) or "Причина не указана.", .82, .86, .89, true)
+    GameTooltip:Show()
+end
 local gEmpty = ui.text(guild, "small")
 gEmpty:SetWidth(CW - 12); gEmpty:SetJustifyH("LEFT")
 place(gEmpty, guild, 4, GLIST_Y + 6)
@@ -1111,7 +1191,7 @@ local function gTip(self)
     if e.alts then GameTooltip:AddLine("Альты, их EP общие с этим игроком: " .. table.concat(e.alts, ", ") .. ".", .82, .86, .89, true) end
     GameTooltip:Show()
 end
-local gRows = {}
+local gRows, gTop, gPlaced, gStuck = {}, 0, nil, false
 for i = 1, GROWS do
     local b = CreateFrame("Button", nil, guild)
     b:SetWidth(CW - 5); b:SetHeight(GH - 1)
@@ -1130,14 +1210,38 @@ for i = 1, GROWS do
     b:EnableMouseWheel(true); b:SetScript("OnMouseWheel", gScroll)
     b:SetScript("OnEnter", gTip)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    place(b, guild, 0, GLIST_Y + (i - 1) * GH)
+    if pay then
+        b.take, b.give = ui.button(b, "-", gChange), ui.button(b, "+", gChange)
+        b.take.minus = true
+        for k, x in ipairs({b.take, b.give}) do
+            x:SetWidth(25); x:SetHeight(GH - 3)
+            x:SetPoint("RIGHT", b, "RIGHT", k == 1 and -27 or -1, 0)
+            x:HookScript("OnMouseDown", gPressed)
+            x:HookScript("OnEnter", gPayTip)
+            x:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        end
+    end
     gRows[i] = b
+end
+-- the list starts under what stands above it; with the buttons the balance and the name give way
+local function gPlace(top, buttons)
+    local key = top .. (buttons and "+" or "")
+    if key == gPlaced then return end
+    gPlaced = key
+    place(gEmpty, guild, 4, top + 6)
+    for i, b in ipairs(gRows) do
+        place(b, guild, 0, top + (i - 1) * GH)
+        b.ep:ClearAllPoints()
+        b.ep:SetPoint("RIGHT", b, "RIGHT", buttons and -59 or -6, 0)
+        b.who:SetWidth(buttons and CW - 173 or CW - 120)
+    end
 end
 local gTrack = ui.solid(guild, "ARTWORK"); gTrack:SetWidth(2)
 local gThumb = ui.solid(guild, "OVERLAY"); gThumb:SetWidth(2)
 guild:EnableMouseWheel(true); guild:SetScript("OnMouseWheel", gScroll)
 -- the whole roster in one pass: who holds EP, and whose alt is whose
 local function gBuild()
+    local before = gAll
     gAll, gWith = {}, 0
     local byName, alts = {}, {}
     for i = 1, GetNumGuildMembers(true) do
@@ -1168,6 +1272,23 @@ local function gBuild()
         return a.name < b.name
     end)
     for i, e in ipairs(gAll) do e.place = i end
+    gTop = gAll[1] and gAll[1].ep or 0
+    gStuck = gHeld() and #before > 0
+    if not gStuck then return end
+    -- under the cursor: the old order with the new numbers, newcomers at the end; whoever was in
+    -- the list stays in it, even with nothing left
+    local now, kept = {}, {}
+    for _, e in ipairs(gAll) do now[e.name] = e end
+    for _, old in ipairs(before) do
+        local e = now[old.name]
+        if e then
+            e.stay = old.stay or old.ep > 0
+            kept[#kept + 1] = e
+            now[old.name] = nil
+        end
+    end
+    for _, e in ipairs(gAll) do if now[e.name] == e then kept[#kept + 1] = e end end
+    gAll = kept
 end
 -- without a search: those who have EP; with one: anyone whose name, or whose alt's name, fits
 local function gFilter()
@@ -1176,7 +1297,7 @@ local function gFilter()
     for _, e in ipairs(gAll) do
         e.hitAlt = nil
         if not q then
-            if e.ep > 0 then gList[#gList + 1] = e end
+            if e.ep > 0 or e.stay then gList[#gList + 1] = e end
         elseif e.low:find(q, 1, true) then
             gList[#gList + 1] = e
         elseif e.alts then
@@ -1200,17 +1321,37 @@ refreshers[#refreshers + 1] = function(t)
         gList, gBuilt = {}, -100
     else
         local now = GetTime()
+        -- a change has just been written: the new balance is shown at once, not a second later
+        if pay and pay.waiting ~= A.queueLength() then pay.waiting = A.queueLength(); gBuilt = -100 end
         if gBuilt < 0 or (gDirty and now - gBuilt >= 1) then
             gBuild()
             gBuilt, gDirty = now, false
         end
         gFilter()
     end
+    -- what the player may do here, and the room it takes above the list
+    local top, pending = GLIST_Y, nil
+    if pay then
+        local leads = A.role() == "leader" and not why
+        pay.on = leads and A.pointsCanEdit() or false
+        for _, x in ipairs({pay.label, pay.sum, pay.reason, pay.undo, pay.state}) do show(x, pay.on) end
+        show(pay.why, leads and not pay.on)
+        if pay.on then
+            pending = A.pointsPending()
+            if not pay.sum.focus then pay.sum:Set(A.pointsOpt("one")) end
+            top = top + 26
+        elseif leads then
+            pay.why:SetText(A.pointsOn() and "Только просмотр: менять EP может тот, кому гильдия разрешила править офицерские заметки."
+                or "Модуль EP выключен на вкладке «EP»: менять EP отсюда нельзя.")
+            pay.why:SetTextColor(A.rgb(t.c.dim))
+            top = top + math.max(24, math.ceil(pay.why:GetStringHeight() or 0)) + 6
+        end
+    end
+    gPlace(top, pay and pay.on)
     local n = #gList
     gOffset = math.max(0, math.min(gOffset, n - GROWS))
     local me = A.me()
     local mine = A.mainOf(me)
-    local top = gAll[1] and gAll[1].ep or 0
     local myPlace
     for _, e in ipairs(gAll) do
         if e.name == mine then myPlace = e.ep > 0 and e.place or nil; break end
@@ -1227,13 +1368,21 @@ refreshers[#refreshers + 1] = function(t)
             local extra = ""
             if e.hitAlt then extra = "  " .. dim .. "альт " .. e.hitAlt .. "|r"
             elseif own then extra = "  " .. dim .. (mine ~= me and "ваш мейн" or "это вы") .. "|r" end
+            -- asked for and not written yet: the note changes a few seconds after the click
+            e.wait = pending and pending[e.name]
+            if e.wait then extra = "  |cff" .. (e.wait < 0 and t.c.warn or t.c.good) .. (e.wait < 0 and "-" or "+") .. A.money(math.abs(e.wait)) .. "...|r" end
             b.who:SetText("|cff" .. classHex(e.class, t) .. e.name .. "|r" .. extra)
             b.who:SetAlpha(e.online and 1 or .6)
             b.ep:SetText(A.money(e.ep))
             b.ep:SetTextColor(A.rgb(e.ep > 0 and t.c.ep or t.c.dim))
             ui.tint(b.plate, own and t.c.accent or t.c.row, own and t.a.sel or (t.light and .07 or t.a.row))
             ui.tint(b.over, t.light and "3a2a1a" or "ffffff", .08)
-            local wide = top > 0 and math.floor((CW - 5) * e.ep / top + .5) or 0
+            if pay then
+                show(b.take, pay.on); show(b.give, pay.on)
+                b.take:SetTone(t.c.warn); b.give:SetTone(t.c.good)
+                b.take:SetOn(e.ep > 0)
+            end
+            local wide = gTop > 0 and math.floor((CW - 5) * e.ep / gTop + .5) or 0
             show(b.bar, wide >= 1)
             if wide >= 1 then
                 b.bar:SetWidth(wide)
@@ -1241,14 +1390,24 @@ refreshers[#refreshers + 1] = function(t)
             end
         end
     end
-    gEmpty:SetText(why or (gText ~= "" and "В гильдии нет игрока с таким ником." or "Пока ни у кого в гильдии нет EP."))
+    gEmpty:SetText(why or (gText ~= "" and "В гильдии нет игрока с таким ником, или в его заметке нет EP." or "Пока ни у кого в гильдии нет EP."))
     gEmpty:SetTextColor(A.rgb(t.c.dim))
     show(gEmpty, n == 0)
     -- as tall as the list
     local rowsShown = math.min(n, GROWS)
-    local foot = GLIST_Y + (rowsShown > 0 and rowsShown * GH or math.max(40, math.ceil(gEmpty:GetStringHeight() or 0) + 14)) + 4
+    local foot = top + (rowsShown > 0 and rowsShown * GH or math.max(40, math.ceil(gEmpty:GetStringHeight() or 0) + 14)) + 4
     place(gFoot, guild, 0, foot); place(gCount, guild, CW - 96, foot)
     guild.y = foot + 16
+    if pay and pay.on then
+        place(pay.undo, guild, 0, foot + 18); place(pay.state, guild, 92, foot + 21)
+        guild.y = foot + 40
+        local last, waiting = A.pointsUndoLine(), pay.waiting
+        pay.undo:SetOn(last ~= nil and not A.pointsBusy())
+        ui.tip(pay.undo, "Отменить последнее изменение", last and ("Вернёт обратно: " .. last)
+            or "Отменять нечего: в этом сеансе вы ещё ничего не меняли или последнее изменение не подтверждено.")
+        pay.state:SetText(waiting > 0 and ("Записывается, в очереди: " .. waiting) or (last and ("Записано: " .. last) or ""))
+        pay.state:SetTextColor(A.rgb(waiting > 0 and t.c.accent or t.c.dim))
+    end
     gFoot:SetText(why and "" or ("Игроков с EP: " .. gWith .. (myPlace and (", ваше место: " .. myPlace) or "")))
     gFoot:SetTextColor(A.rgb(t.c.dim))
     gCount:SetText(n > GROWS and ((gOffset + 1) .. "-" .. (gOffset + GROWS) .. " из " .. n) or "")
@@ -1269,6 +1428,7 @@ A.guildListChanged = function()
     if s:IsShown() and current == A.guildPage and GetTime() - gBuilt >= 1 then refresh() end
 end
 ticking[#ticking + 1] = function()
+    if gStuck and not gHeld() then gDirty = true end        -- the cursor has left: back to the order by EP
     if gDirty and current == A.guildPage and GetTime() - gBuilt >= 1 then refresh() end
 end
 end
@@ -1325,14 +1485,17 @@ service:Rule()
 service:Row(service:Label("Команды"), 17)
 for _, c in ipairs({{"/arim", "идущий лот, а без лота - эти настройки"}, {"/arim [предмет]", "разыграть вещь из сумки"},
         {"/arim test", "тестовый лот"}, {"/arim log", "журнал выдач"},
-        {"/arim wish", "список желаний"}, {"/arim last", "последняя выдача"}, {"/arim report", "отчёт об ошибках для починки"}}) do
-    local cmd = service:Label(c[1], "small")
-    cmd:SetWidth(100)
-    service:Row(cmd, 0)
-    local what = ui.line(service, "small", CW - 104)
-    what:SetText(c[2])
-    refreshers[#refreshers+1] = function(t) what:SetTextColor(A.rgb(t.c.dim)) end
-    service:Row(what, 14, 104)
+        {"/arim ep", "окно EP рейда"},
+        {"/arim wish", "список желаний"}, {"/arim last", "последняя выдача"}, {"/arim cancel", "отменить свой скрытый лот"}, {"/arim report", "отчёт об ошибках для починки"}}) do
+    if c[1] ~= "/arim ep" or A.pointsChange then
+        local cmd = service:Label(c[1], "small")
+        cmd:SetWidth(100)
+        service:Row(cmd, 0)
+        local what = ui.line(service, "small", CW - 104)
+        what:SetText(c[2])
+        refreshers[#refreshers+1] = function(t) what:SetTextColor(A.rgb(t.c.dim)) end
+        service:Row(what, 14, 104)
+    end
 end
 service:Gap(4)
 local wipe = ui.button(service, "Сбросить все настройки", function(self)
@@ -1344,12 +1507,14 @@ local wipe = ui.button(service, "Сбросить все настройки", fu
     self.armed = nil
     self:SetLabel("Сбросить все настройки")
     ArimLootDB.display, ArimLootDB.step, ArimLootDB.rollSeconds, ArimLootDB.timerOff = nil, nil, nil, nil
-    ArimLootDB.muteRaidRoll, ArimLootDB.locked = nil, nil
+    ArimLootDB.muteRaidRoll, ArimLootDB.locked, ArimLootDB.lootChat = nil, nil, nil
     ArimLootDB.lotMode, ArimLootDB.epLock, ArimLootDB.useEPGP, ArimLootDB.logAll = nil, nil, nil, nil
     ArimLootDB.ArimLootWindow, ArimLootDB.ArimLootPicker, ArimLootDB.ArimLootSettings = nil, nil, nil
     ArimLootDB.wishOpt, ArimLootDB.ArimLootToast = nil, nil
     -- the windows of the EP module and of the report; the sums, the alerts and the timer of the module
     ArimLootDB.ArimLootPoints, ArimLootDB.ArimLootEPToast, ArimLootDB.ArimLootReport = nil, nil, nil
+    ArimLootDB.epPinned, ArimLootDB.ArimLootPointsButton = nil, nil
+    if A.pointsPin then A.pointsPin() end
     local timerStopped = A.pointsResetOptions and A.pointsResetOptions()
     A.applyAppearance(); A.resetPosition()
     A.showSettings(current)
@@ -1502,7 +1667,7 @@ member:Row(26, 4, member:Item(foldGlyph, 38, 4),
     member:Text("Новый лот открывается свёрнутым: видна только плашка с вещью. Эта стрелка в углу окна разворачивает его.", "small", "ink", 3, CW - SBW - 8, SBW + 8))
 local helpFold = ui.check(member, "Открывать новый лот свёрнутым", function(v) A.setOpt("folded", v) end)
 member:Add(helpFold, 24, SBW + 8)
-member:Para("EP снимают только с победителя и только после того, как вещь выдана. Команда /arim возвращает скрытое окно лота, а без лота открывает настройки.", "small", "dim", 3)
+member:Para("EP снимают с победителя после выдачи. Shift на вещи сравнивает её с экипировкой. Крестик скрывает лот навсегда, стрелка сворачивает его временно.", "small", "dim", 3)
 member:Para(A.edition == "epgp" and "Ваш баланс EP показан в шапке этого окна справа, рядом с ником. Что вы получили - во вкладке «Журнал», переключатель «Я». Балансы всей гильдии по убыванию - вкладка «EP гильдии»."
     or "Ваш баланс EP показан в шапке этого окна справа, рядом с ником. Когда вам начисляют или списывают EP, всплывает окно; всё это остаётся во вкладке «Журнал», переключатель «Я». Балансы всей гильдии по убыванию - вкладка «EP гильдии», список рейда - /arim ep.", "small", "dim", 6)
 local memberDemo = ui.button(member, "Показать тестовый лот", function() if A.demo then A.demo() end end, true)
@@ -1523,7 +1688,7 @@ topic("Выдача и списание", "В окне лота выберите
 if A.edition == "epgp" then
     topic("EPGP", "Если аддон EPGP включён, списание идёт через него и видно в его журнале. Альт с ником мейна в заметке тратит EP мейна.", 3)
 else
-    topic("Штрафы и награды", "Команда /arim ep открывает список рейда: мёртвые сверху, с причиной смерти, у каждого кнопки штрафа и награды. Там же EP всему рейду, таймер и отмена. Суммы, таймер и списание со всей гильдии настраиваются на вкладке «EP», там же кнопка «EP гильдии» - балансы всех по убыванию. Всё с причиной попадает в «Журнал», а игрок видит всплывающее окно. Альт с ником мейна в заметке тратит и получает EP мейна.", 9)
+    topic("Штрафы и награды", "Команда /arim ep открывает список рейда: мёртвые сверху, с причиной смерти, у каждого кнопки штрафа и награды. Там же EP всему рейду, таймер и отмена. Суммы, таймер и списание со всей гильдии настраиваются на вкладке «EP», там же кнопка «EP гильдии»: балансы всех по убыванию и кнопки «-» и «+» у каждого, чтобы снять или начислить EP игроку, даже если его нет в рейде. Всё с причиной попадает в «Журнал», а игрок видит всплывающее окно. Альт с ником мейна в заметке тратит и получает EP мейна.", 11)
 end
 topic("Кому верит журнал", "Чтобы записи журналов принимались только от ваших ведущих, добавьте в информацию гильдии строку вида «ArimLoot: Ник, Ник». Пример - во вкладке «Сервис».", 4)
 topic("Если что-то пошло не так", "Команда /arim report собирает отчёт с ошибками и последними шагами. Его можно попросить у любого игрока гильдии.", 3)

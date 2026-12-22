@@ -63,11 +63,12 @@ f:SetScript("OnEvent",function(_,event,...)
         A.hookRaidRoll()
         if RegisterAddonMessagePrefix then RegisterAddonMessagePrefix(A.prefix) end
     elseif event=="PLAYER_LOGIN" then
-        A.chargesLoaded(); A.hookRaidRoll(); A.logLogin()
+        A.chargesLoaded(); A.dismissedLoaded(); A.hookRaidRoll(); A.logLogin()
         -- 3.0 added files (the EP module or the bridge to EPGP): after an update followed by
         -- /reload the game has not seen them yet
         if not A.pointsLoaded and not A.epgpCharge then A.stale=true end
         A.staleNotice()
+        if A.pointsPin then A.pointsPin() end
     elseif event=="PLAYER_LOGOUT" then A.chargesSaved(); A.logSaved()
     elseif event=="PLAYER_ENTERING_WORLD" then
         A.refreshGroup()
@@ -145,6 +146,10 @@ SlashCmdList.ARIMLOOT=function(cmd)
     local word=cmd:lower()
     if word=="config" or word=="settings" or word=="options" or cmd=="настройки" then return A.showSettings() end
     if word=="test" or word=="demo" or cmd=="тест" then return A.demo() end
+    if word=="cancel" then
+        if A.host() and A.s.dismissed and A.s.phase=="OPEN" then return A.endRound("Розыгрыш отменён.") end
+        return A.print("Так можно отменить только свой скрытый лот до начала выдачи.")
+    end
     if word=="log" or word=="journal" or cmd=="журнал" then return A.showSettings(A.journalPage) end
     if word=="help" or A.lower(cmd)=="справка" or A.lower(cmd)=="помощь" then return A.showSettings(A.helpPage) end
     if word=="ep" or A.lower(cmd)=="еп" then
@@ -175,7 +180,8 @@ SlashCmdList.ARIMLOOT=function(cmd)
     end
     local link=A.itemLink(cmd)
     if link then return A.startLinked(link,true) end
-    if A.s then A.reopen(); if not A.s.localControls then A.sync() end; return end
+    if A.s and not A.s.dismissed then A.reopen(); if not A.s.localControls then A.sync() end; return end
+    if A.s and A.s.dismissed and cmd=="" then return A.toggleSettings() end
     if A.lootOpen and A.canStart(A.me()) then A.updatePicker(); return end
     A.sync()
     -- nothing is being rolled for: the command opens the settings (2.9.1; before it only printed a hint)
@@ -188,7 +194,7 @@ if ArimMinimap and ArimMinimap.register then
     ArimMinimap.register({key = "loot", name = "Arim Loot", order = 2, icon = "Interface\\Icons\\INV_Misc_Coin_02",
         hint = "Щелчок - идущий лот или настройки, правый щелчок - список желаний.",
         click = function()
-            if A.s then A.reopen() elseif A.toggleSettings then A.toggleSettings() end
+            if A.s and not A.s.dismissed then A.reopen() elseif A.toggleSettings then A.toggleSettings() end
         end,
         rightClick = function() if A.showSettings then A.showSettings(A.wishPage) end end,
         shown = function() return not (ArimLootDB and ArimLootDB.minimap == false) end,

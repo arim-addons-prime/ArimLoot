@@ -255,29 +255,46 @@ local function noticeSlots()
     if type(f) ~= "table" then return {} end
     return {f.slot1 or _G.RaidWarningFrameSlot1, f.slot2 or _G.RaidWarningFrameSlot2}
 end
-local addNotice = RaidNotice_AddMessage
-if type(addNotice) == "function" then
-    RaidNotice_AddMessage = function(frame, text, info, ...)
+-- line i of the frame becomes the wish; the frame's own copy of the text is what survives when
+-- the next notice pushes the lines up
+local function asWish(i, slot)
+    slot:SetText(notice.text); slot:SetTextColor(A.rgb(A.wishOpt().hex))
+    RaidWarningFrame["slot" .. i .. "_text"] = notice.text
+end
+-- The game's function stays the game's (it is called by ElvUI, DBM and others, and up to 3.4 they
+-- all went through a function of ours): what it has put up is looked at afterwards.
+if type(RaidNotice_AddMessage) == "function" and type(hooksecurefunc) == "function" then
+    hooksecurefunc("RaidNotice_AddMessage", function(frame, text)
         local n = notice
-        if n and frame == RaidWarningFrame and type(text) == "string" and text ~= n.text and GetTime() < n.untilT
-            and text:find(n.name, 1, true) then
-            return                              -- the same item is already on screen as a wish
+        if not n or frame ~= RaidWarningFrame or type(text) ~= "string" or text == n.text or GetTime() >= n.untilT
+            or not text:find(n.name, 1, true) then return end
+        local slots, wish, fresh = noticeSlots(), nil, nil
+        for i = 1, 2 do
+            local slot = slots[i]
+            if slot and slot:IsShown() then
+                local line = slot:GetText()
+                if line == n.text then wish = true elseif line == text then fresh = i end
+            end
         end
-        return addNotice(frame, text, info, ...)
-    end
+        if not fresh then return end
+        -- the same item is on screen as a wish: the second line goes; pushed out: this line becomes it
+        if not wish then asWish(fresh, slots[fresh])
+        elseif RaidNotice_ClearSlot then RaidNotice_ClearSlot(slots[fresh])
+        else slots[fresh]:Hide() end
+    end)
 end
 function A.wishNotice(link)
-    if not addNotice or not RaidWarningFrame then return end
+    if not RaidNotice_AddMessage or not RaidWarningFrame then return end
     local name = link:match("%[(.-)%]") or link
     local r, g, b = A.rgb(A.wishOpt().hex)
     notice = {name="[" .. name .. "]", text="Из списка желаний: " .. link, untilT=GetTime() + 8}
-    for _, slot in ipairs(noticeSlots()) do
+    for i, slot in ipairs(noticeSlots()) do
         if slot and slot.IsShown and slot:IsShown() and (slot:GetText() or ""):find(notice.name, 1, true) then
-            slot:SetText(notice.text); slot:SetTextColor(r, g, b)
+            asWish(i, slot)
             return
         end
     end
-    addNotice(RaidWarningFrame, notice.text, {r=r, g=g, b=b})
+    RaidNotice_AddMessage(RaidWarningFrame, notice.text, {r=r, g=g, b=b})
 end
 
 ---------------------------------------------------------------- drop alerts
@@ -436,7 +453,7 @@ toast.edge[1]:SetPoint("TOPLEFT", toast, "TOPLEFT", 0, 0); toast.edge[1]:SetPoin
 toast.edge[2]:SetPoint("BOTTOMLEFT", toast, "BOTTOMLEFT", 0, 0); toast.edge[2]:SetPoint("BOTTOMRIGHT", toast, "BOTTOMRIGHT", 0, 0); toast.edge[2]:SetHeight(2)
 toast.edge[3]:SetPoint("TOPLEFT", toast, "TOPLEFT", 0, 0); toast.edge[3]:SetPoint("BOTTOMLEFT", toast, "BOTTOMLEFT", 0, 0); toast.edge[3]:SetWidth(2)
 toast.edge[4]:SetPoint("TOPRIGHT", toast, "TOPRIGHT", 0, 0); toast.edge[4]:SetPoint("BOTTOMRIGHT", toast, "BOTTOMRIGHT", 0, 0); toast.edge[4]:SetWidth(2)
-toast:SetScript("OnEnter", function(self)
+ui.bindItemTip(toast, function(self)
     if not self.link then return end
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:SetHyperlink(self.link)
@@ -444,7 +461,7 @@ toast:SetScript("OnEnter", function(self)
     GameTooltip:Show()
     self.hold = true
 end)
-toast:SetScript("OnLeave", function(self) GameTooltip:Hide(); self.hold = nil end)
+toast:HookScript("OnLeave", function(self) self.hold = nil end)
 toast:SetScript("OnMouseDown", function(self) self.pressX, self.pressY = GetCursorPosition() end)
 toast:SetScript("OnMouseUp", function(self, button)
     local x, y = GetCursorPosition()
@@ -481,5 +498,6 @@ toastShow = function(ids, names)
     toast:SetAlpha(1)
     if not A.restoreFrame(toast) then A.anchorFrame(toast, 0, 250) end
     toast:Show()
+    ui.refreshItemTip(toast)
 end
 A.wishToast = function(ids, names) toastShow(ids, names) end

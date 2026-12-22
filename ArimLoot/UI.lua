@@ -42,6 +42,75 @@ local function restore(f)
 end
 A.dragHandle, A.restoreFrame, A.anchorFrame = drag, restore, anchor
 
+-- Let the client choose the equipped slot(s), including both rings and trinkets.
+-- Only touch shopping tooltips while our row still owns GameTooltip.
+local tipOwner
+local function hideComparison()
+    if GameTooltip.shoppingTooltips then
+        for _,tip in ipairs(GameTooltip.shoppingTooltips) do tip:Hide() end
+    else
+        if ShoppingTooltip1 then ShoppingTooltip1:Hide() end
+        if ShoppingTooltip2 then ShoppingTooltip2:Hide() end
+    end
+end
+-- The flag is for the 3.3.5 function; a client with a newer one takes a frame there and fails on a
+-- number. What fails is tried without it, and what fails again is not called any more.
+local compareFlag,compareOff=1,nil
+local function showComparison()
+    if compareOff then return end
+    local ok,err=pcall(GameTooltip_ShowCompareItem,GameTooltip,compareFlag)
+    if not ok and compareFlag then
+        compareFlag=nil
+        ok,err=pcall(GameTooltip_ShowCompareItem,GameTooltip)
+    end
+    if ok then return end
+    compareOff=true
+    hideComparison()
+    A.trace("Сравнение с надетым в этом клиенте не работает: "..tostring(err))
+end
+local function syncComparison()
+    if not tipOwner or GameTooltip:GetOwner()~=tipOwner or not GameTooltip:IsShown() then return end
+    local _,link=GameTooltip:GetItem()
+    if link and GameTooltip_ShowCompareItem and (IsShiftKeyDown()
+        or (IsModifiedClick and IsModifiedClick("COMPAREITEMS"))
+        or (GetCVarBool and GetCVarBool("alwaysCompareItems"))) then
+        showComparison()
+    else
+        hideComparison()
+    end
+end
+local function leaveTip(self)
+    if self~=tipOwner then return end
+    tipOwner=nil
+    if GameTooltip:GetOwner()~=self then return end
+    hideComparison()
+    GameTooltip:Hide()
+end
+function ui.bindItemTip(button,render)
+    button:SetScript("OnEnter",function(self)
+        if tipOwner then leaveTip(tipOwner) end
+        render(self)
+        if GameTooltip:GetOwner()==self then tipOwner=self; syncComparison() end
+    end)
+    button:SetScript("OnLeave",leaveTip)
+    button:HookScript("OnHide",leaveTip)
+end
+-- A scroll can replace the item under a stationary pointer without a new OnEnter.
+function ui.refreshItemTip(button)
+    if tipOwner==button and GameTooltip:GetOwner()==button and GameTooltip:IsShown() then
+        button:GetScript("OnEnter")(button)
+    end
+end
+local compareEvents=CreateFrame("Frame")
+compareEvents:RegisterEvent("MODIFIER_STATE_CHANGED")
+compareEvents:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+compareEvents:SetScript("OnEvent",syncComparison)
+GameTooltip:HookScript("OnTooltipSetItem",syncComparison)
+GameTooltip:HookScript("OnHide",function(self)
+    if tipOwner and self:GetOwner()==tipOwner then hideComparison() end
+    tipOwner=nil
+end)
+
 local function itemTip(self,link)
     if not link then return end
     GameTooltip:SetOwner(self,"ANCHOR_RIGHT")
@@ -65,14 +134,13 @@ local iconRim=item:CreateTexture(nil,"OVERLAY")
 iconRim:SetTexture(A.media.."iconborder")
 local title=ui.text(item,"title")
 title:SetJustifyV("MIDDLE")
-item:SetScript("OnEnter",function(self)
-    if not A.s then return end
+ui.bindItemTip(item,function(self)
+    if not A.s or A.s.dismissed then return end
     itemTip(self,A.s.link)
     GameTooltip:AddLine("Ответственный: "..A.s.owner,.78,.84,.87)
     if A.s.bag then GameTooltip:AddLine("Предмет из сумки. Владелец передаёт его вручную.",.82,.86,.89,true) end
     GameTooltip:Show()
 end)
-item:SetScript("OnLeave",function() GameTooltip:Hide() end)
 item:SetScript("OnClick",function()
     if not A.s then return end
     if HandleModifiedItemClick then HandleModifiedItemClick(A.s.link) end
@@ -89,8 +157,11 @@ ui.setIcon(badge,"star"); badge:SetWidth(15); badge:SetHeight(15)
 badge:SetPoint("CENTER",badgeFrame,"CENTER",0,0)
 badgeFrame:Hide()
 
-local closeBtn=ui.iconButton(f,"close",16,function() A.hideSession() end)
-ui.tip(closeBtn,"Скрыть окно","Команда /arim открывает его снова.")
+local closeBtn=ui.iconButton(f,"close",16,function(self)
+    if GameTooltip:GetOwner()==self then GameTooltip:Hide() end
+    A.dismissSession()
+end)
+ui.tip(closeBtn,"Закрыть этот лот","Больше не показывать этот розыгрыш, даже после перезахода. Ставка и ролл сохранятся. Чтобы временно свернуть окно, нажмите стрелку.")
 local foldBtn=ui.iconButton(f,"fold",16,function() collapsed=not collapsed; A.draw() end)
 ui.tip(foldBtn,"Свернуть или развернуть","В свёрнутом виде остаётся плашка предмета.")
 local gearBtn=ui.iconButton(f,"gear",16,function() A.toggleSettings() end)
@@ -593,7 +664,7 @@ end
 
 function A.draw()
     local s=A.s
-    if not s or not theme then return end
+    if not s or s.dismissed or not theme then return end
     local t=theme
     local me,manager=A.me(),A.manager()
     local ep,rolls=A.rows("E"),A.rows("R")
@@ -783,6 +854,7 @@ phase:SetScript("OnUpdate",function()
 end)
 
 function A.showSession()
+    if not A.s or A.s.dismissed then return end
     collapsed=opt.folded
     armed=nil
     local s=A.s
@@ -797,18 +869,20 @@ function A.showSession()
     elseif opt.sound and s and not s.localControls then A.playSound(opt.soundKey) end
     for _,c in pairs(columns) do c.offset=0 end
     ArimLootPicker:Hide(); f:Show(); A.draw()
+    ui.refreshItemTip(item)
 end
 function A.hideSession()
+    leaveTip(item)
     for _,c in pairs(columns) do c.offset=0 end
     f:Hide()
 end
 function A.reopen()
-    if not A.s then return end
+    if not A.s or A.s.dismissed then return end
     if not f:IsShown() then for _,c in pairs(columns) do c.offset=0 end end
     f:Show(); A.draw()
 end
 function A.outbid(by,amount)
-    if not opt.outbid then return end
+    if not A.s or A.s.dismissed or not opt.outbid then return end
     PlaySound("igQuestFailed")
     if collapsed then collapsed=false end
     f:Show()
@@ -825,7 +899,6 @@ local pickerClose=ui.iconButton(picker,"close",16,function() picker:Hide() end)
 place(pickerClose,picker,256-14-14,12)
 local pickRows,pickOffset,pickCount={},0,0
 local function scrollLoot(_,delta)
-    GameTooltip:Hide()
     pickOffset=math.max(0,math.min(pickCount-pickRowsShown,pickOffset-delta))
     A.updatePicker()
 end
@@ -869,7 +942,7 @@ local function bindAnnouncement(b,slot,link)
     b:Show()
 end
 local attached={}
-local function nativeButton(row,edge,elv)
+local function nativeButton(row,label,elv)
     if not row or not row:IsVisible() then return end
     local function slotID()
         if elv then return row:GetID() end
@@ -883,14 +956,20 @@ local function nativeButton(row,edge,elv)
         b=announceButton(row,slotID)
         attached[row]=b
     end
-    -- Default loot has a label beside the icon. ElvUI's row includes both.
-    edge=edge or row
+    -- The game's window has the item's name to the right of the icon, the row of ElvUI's former own
+    -- window includes both, and ElvUI since 9.09.33 puts the name to the left of the icon, which
+    -- stands at the right edge of the window (5 px of border).
+    local first,last,border=row,row,0
+    if label then
+        local name,icon=label:GetLeft(),row:GetLeft()
+        if name and icon and name<icon then first,border=label,5 else last=label end
+    end
     b:ClearAllPoints()
-    local right=edge:GetRight()
-    if right and (right+110)*edge:GetEffectiveScale()>UIParent:GetWidth()*UIParent:GetEffectiveScale() then
-        b:SetPoint("RIGHT",row,"LEFT",-29,0)
+    local right=last:GetRight()
+    if right and (right+border+110)*last:GetEffectiveScale()>UIParent:GetWidth()*UIParent:GetEffectiveScale() then
+        b:SetPoint("RIGHT",first,"LEFT",-29-border,0)
     else
-        b:SetPoint("LEFT",edge,"RIGHT",6,0)
+        b:SetPoint("LEFT",last,"RIGHT",6+border,0)
     end
     bindAnnouncement(b,slot,link)
 end
@@ -919,37 +998,46 @@ local function decorate(row,slot,anchor)
     ui.tint(s.star,A.wishOpt().hex,mine and 1 or .75)
     s:Show()
 end
-function A.decorateLoot()
-    for _,s in pairs(stars) do s:Hide() end
-    if not A.lootOpen then return end
+-- calls fn(row,label,elv) for every row of the loot window in use; false: there is no such window
+local function lootRows(fn)
     if ElvLootFrame and ElvLootFrame:IsVisible() and ElvLootFrame.slots then
-        for _,row in pairs(ElvLootFrame.slots) do decorate(row,row:GetID()) end
-    elseif LootFrame and LootFrame:IsVisible() then
-        for i=1,LOOTFRAME_NUMBUTTONS or 4 do
-            local row=_G["LootButton"..i]
-            decorate(row,row and row.slot,row)
-        end
-    end
-end
-local function updateNative(master)
-    for _,b in pairs(attached) do b:Hide() end
-    if not master then return false end
-    if ElvLootFrame and ElvLootFrame:IsVisible() and ElvLootFrame.slots then
-        for _,row in pairs(ElvLootFrame.slots) do nativeButton(row,row,true) end
+        for _,row in pairs(ElvLootFrame.slots) do fn(row,nil,true) end
         return true
     elseif LootFrame and LootFrame:IsVisible() then
         for i=1,LOOTFRAME_NUMBUTTONS or 4 do
             local name="LootButton"..i
-            nativeButton(_G[name],_G[name.."Text"],false)
+            if _G[name] then fn(_G[name],_G[name.."Text"],false) end
+        end
+        -- ElvUI since 9.09.33: what the window's own buttons have no room for
+        for slot=1,GetNumLootItems() do
+            local name="ElvLootButton"..slot
+            if _G[name] then fn(_G[name],_G[name.."Text"],false) end
         end
         return true
     end
     return false
 end
+function A.decorateLoot()
+    for _,s in pairs(stars) do s:Hide() end
+    if not A.lootOpen then return end
+    lootRows(function(row,_,elv) decorate(row,elv and row:GetID() or row.slot) end)
+end
+local function updateNative(master)
+    for _,b in pairs(attached) do b:Hide() end
+    if not master then return false end
+    return lootRows(nativeButton)
+end
+-- once more in the next frame: ElvUI lays its rows out after us, and on entering and leaving a
+-- fight without the game's function
 if LootFrame_Update and hooksecurefunc then
     hooksecurefunc("LootFrame_Update",function()
-        if A.lootOpen then A.updatePicker() end
+        if A.lootOpen then A.updatePicker(); A.lootLayoutDirty=true end
     end)
+end
+do
+    local fight=CreateFrame("Frame")
+    fight:RegisterEvent("PLAYER_REGEN_DISABLED"); fight:RegisterEvent("PLAYER_REGEN_ENABLED")
+    fight:SetScript("OnEvent",function() if A.lootOpen then A.lootLayoutDirty=true end end)
 end
 for i=1,pickRowsShown do
     local b=CreateFrame("Button",nil,picker)
@@ -970,13 +1058,12 @@ for i=1,pickRowsShown do
             A.start(self.link,self.slot,true)
         end
     end)
-    b:SetScript("OnEnter",function(self)
+    ui.bindItemTip(b,function(self)
         itemTip(self,self.link)
         GameTooltip:AddLine("Щёлкните, чтобы разыграть.",.82,.86,.89)
         if pickCount>pickRowsShown then GameTooltip:AddLine("Прокрутка колёсиком мыши.",.82,.86,.89) end
         GameTooltip:Show()
     end)
-    b:SetScript("OnLeave",function() GameTooltip:Hide() end)
     pickRows[i]=b
 end
 function A.updatePicker()
@@ -1001,7 +1088,9 @@ function A.updatePicker()
         local v=entries[i+pickOffset]
         show(b,v)
         if v then
+            local oldLink=b.link
             b.slot,b.link,b.epoch=v[1],v[2],A.epoch
+            if oldLink~=b.link then ui.refreshItemTip(b) end
             local name=b.link:match("%[(.-)%]") or b.link
             local r,g,bl=linkColor(b.link)
             if theme and theme.light then r,g,bl=r*.55,g*.55,bl*.55 end
