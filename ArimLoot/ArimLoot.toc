@@ -2,7 +2,8 @@
 ## Title: Arim Loot
 ## Notes: Рейдовые роллы, личные ставки EP, выдача добычи и список желаний.
 ## Author: Arim
-## Version: 3.5.1
+## Version: 3.5.2
+## X-Sirus-Update: https://github.com/arim-addons-prime/ArimLoot/tree/main/ArimLoot
 ## X-Edition: own
 ## SavedVariables: ArimLootDB
 ## OptionalDeps: RaidRoll
